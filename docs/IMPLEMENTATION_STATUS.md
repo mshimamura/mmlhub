@@ -37,7 +37,7 @@ Phase 0 Exit criteria (採用可能なコンパイル・再生経路とライセ
 | Phase 2: Trace MVP | 完了 | Driver tick記録によるクロック→サンプル変換 (ADR-0007)、04 §7条件判定でsource-accurate申告、パート別ループ区間、同期ロジック packages/trace/src/sync.ts (複数カーソル/シーク/ループ補正/古いトレース無効化)。ハイライトUIはPhase 3で実装 |
 | Phase 3: Editor / Player | 完了 | apps/web (行番号・シンタックスハイライト・診断表示・WAV再生/停止/シーク/音量・複数範囲トレースハイライト・precision/マクロ定義位置明示・チャンネル表示・書き出し・サンプル読込・下書き保持) + apps/api 最小サーバー (ADR-0008)。tests/web-editor.test.mjs 全件通過。2026-12-22にユーザーがミニPC WSLで起動し、全サンプルがコンパイルでき大体問題ないことを実機確認 |
 | Phase 4: 投稿・共有 | 完了 | T0ハイライト差分更新化、T1 DB基盤・マイグレーション・blob、T2認証/招待/セッション (KDFはscrypt暫定、Argon2idは要判断)、T3プロジェクト/下書き/添付、T4コンパイル統合・publish・成果物/WAVキャッシュ複合キー、T5公開面UI (閲覧/DL/再利用分離)、T6管理者操作・権利侵害申立て記録 (通報機能なし)、T7削除・GC・バックアップ整合性、T8統合テスト。全テストファイル11件通過 (2026-12-22)。差異・暫定は PHASE4_T1_T3/T4_T6/T5/T7_NOTES.md。未確定事項 (法務・GPL配布条件・猶予日数等) は未確定のまま |
-| Phase 5: セルフホスト・安定化 | 未着手 |
+| Phase 5: セルフホスト・安定化 | 設計整理済み (実装未着手) | docs/PHASE5_DECISIONS.md (今決める9件・後でよい10件・公開チェックリスト)、PHASE5_TASKS.md (S1〜S8)。GPL配布条件等は未確定のまま、推奨案はユーザーレビュー待ち |
 | Phase 6: 追加MML形式 | 未着手 |
 
 ## 要件別 (01_PRODUCT_REQUIREMENTS.md)
