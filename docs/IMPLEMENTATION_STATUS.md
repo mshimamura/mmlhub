@@ -1,0 +1,57 @@
+# 実装状況
+
+最終更新: 2026-12-22 (Phase 4実装 T0〜T8完了、全テスト通過、ブラウザ実機確認は未実施)
+状態: 未着手 / 実装中 / 完了 / ブロック中
+
+## Phase 0: リポジトリ・技術検証
+
+| 項目 | 状態 | 備考 |
+|---|---|---|
+| 仕様書を docs/ に配置 | 完了 | 原本は workspace/user/files/ |
+| ADR 0001〜0005 | 完了 | docs/ADR/。0002/0004は提案 (条件付き) |
+| mucomDotNET リビジョン・ライセンス特定 | 完了 | f040376、GPL-3.0原文確認 |
+| Linuxビルド・CLI実行 | 完了 | Console/Vgm/Wav 3経路成功 (PHASE0_VERIFICATION.md) |
+| 最小.muc→.mub | 完了 | tests/corpus/01-minimal.muc |
+| .mub→.vgm | 完了 | VGM1.71、YM2608 7987200Hz |
+| .mub→.wav | 完了 | 動作確認済み。MDSoundはGPL-3.0と作者回答 (2026-12-22 Issue #21)。バイナリ配布時は対応ソース提供方法を要確認 |
+| 必要DLL・ライセンス確認 | 完了 | musicDriverInterface.dll=MIT、MDSound.dll=GPL-3.0 (作者回答 2026-12-22、Issue #21) |
+| ソース位置管理箇所の調査 | 完了 | MmlDatum.linePos で取得可と実測 |
+| トレース用イベント設計案 | 完了 | PHASE0 §3、ADR-0004 |
+| ループ展開の小検証 | 完了 | PHASE0 §7。有限/ネスト/脱出/曲ループ/マクロ、展開総クロックとVGM長が一致。rep=0は曖昧として精度低下扱い |
+| Backend Adapter型定義 | 完了 | packages/backend-contract (スケルトン) |
+| compile job lifecycle / worker隔離 / データモデル | 完了 | docs/TECHNICAL_DESIGN.md |
+| TraceEvent形式 | 完了 | packages/trace (スケルトン) |
+| 最小テストコーパス | 実装中 | 自作11件 (テンポ変更・ループ+テンポ・#voice・ADPCM追加、添付フィクスチャは gen-attachments.mjs で合成) + datumフィクスチャ。巨大入力は未追加 |
+
+Phase 0 Exit criteria (採用可能なコンパイル・再生経路とライセンス方針の確定) は
+**充足**: コンパイル経路 (mucomDotNET GPL-3.0 + musicDriverInterface MIT) と
+再生経路 (VGM / MDSound GPL-3.0) のライセンスが作者回答で確定した
+(2026-12-22、https://github.com/kuma4649/mucomDotNET/issues/21 )。
+残る注意点は、MDSoundバイナリを配布物へ同梱する場合の対応ソース提供方法の確認のみ。
+
+## Phase 1以降
+
+| Phase | 状態 |
+|---|---|
+| Phase 1: MUCOM88 backend prototype | 完了 | backends/mucomdotnet/ Adapter+sidecar+隔離runner、scripts/setup-mucomdotnet.sh、tests/backend-mucom.test.mjs 全件通過 |
+| Phase 2: Trace MVP | 完了 | Driver tick記録によるクロック→サンプル変換 (ADR-0007)、04 §7条件判定でsource-accurate申告、パート別ループ区間、同期ロジック packages/trace/src/sync.ts (複数カーソル/シーク/ループ補正/古いトレース無効化)。ハイライトUIはPhase 3で実装 |
+| Phase 3: Editor / Player | 完了 | apps/web (行番号・シンタックスハイライト・診断表示・WAV再生/停止/シーク/音量・複数範囲トレースハイライト・precision/マクロ定義位置明示・チャンネル表示・書き出し・サンプル読込・下書き保持) + apps/api 最小サーバー (ADR-0008)。tests/web-editor.test.mjs 全件通過。2026-12-22にユーザーがミニPC WSLで起動し、全サンプルがコンパイルでき大体問題ないことを実機確認 |
+| Phase 4: 投稿・共有 | 完了 (ブラウザ実機確認除く) | T0ハイライト差分更新化、T1 DB基盤・マイグレーション・blob、T2認証/招待/セッション (KDFはscrypt暫定、Argon2idは要判断)、T3プロジェクト/下書き/添付、T4コンパイル統合・publish・成果物/WAVキャッシュ複合キー、T5公開面UI (閲覧/DL/再利用分離)、T6管理者操作・権利侵害申立て記録 (通報機能なし)、T7削除・GC・バックアップ整合性、T8統合テスト。全テストファイル11件通過 (2026-12-22)。差異・暫定は PHASE4_T1_T3/T4_T6/T5/T7_NOTES.md。未確定事項 (法務・GPL配布条件・猶予日数等) は未確定のまま |
+| Phase 5: セルフホスト・安定化 | 未着手 |
+| Phase 6: 追加MML形式 | 未着手 |
+
+## 要件別 (01_PRODUCT_REQUIREMENTS.md)
+
+P0のうちエディタ (2.1)・コンパイル (2.2)・再生 (2.3)・トレース再生 (2.4) は
+Phase 3のEditor/Playerで実装済み。作品ページ・投稿・共有・アカウントは
+Phase 4で実装済み (いずれもブラウザ実機確認は未実施)。
+
+## 既知課題
+
+- **トレースハイライト描画の遅れ**: Phase 4 T0で修正済み (シンタックス層
+  キャッシュ + トレース別レイヤーの行単位差分更新。再生中の構文再描画0回を
+  計測確認)。ブラウザ実機での追随確認は未実施で、ユーザー確認待ち。
+  編集時の構文再描画は線形化済みだが依然全再構築。
+- #voice/#pcm・ADPCM実測は完了 (PHASE0_VERIFICATION.md §9、
+  tests/attachments.test.mjs)。capability eventKinds に adpcm を追加。
+  残る未実測は2台目チップ/OPNB ADPCM-A・B、#artwork、巨大入力等。

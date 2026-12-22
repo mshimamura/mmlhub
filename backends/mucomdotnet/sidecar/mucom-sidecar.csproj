@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net6.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <AssemblyName>mucom-sidecar</AssemblyName>
+    <!-- mucomDotNET checkout location; override with -p:MucomDotNETDir=...
+         The upstream tree is NOT bundled in this repository (see
+         scripts/setup-mucomdotnet.sh and THIRD_PARTY_NOTICES.md). -->
+    <MucomDotNETDir Condition="'$(MucomDotNETDir)' == ''">$(MSBuildProjectDirectory)/../../../.tools/mucomDotNET</MucomDotNETDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(MucomDotNETDir)/Compiler_NET5/Compiler_NET6.csproj" />
+    <ProjectReference Include="$(MucomDotNETDir)/Driver_NET5/Driver_NET6.csproj" />
+    <ProjectReference Include="$(MucomDotNETDir)/Common_NET5/Common_NET6.csproj" />
+    <Reference Include="musicDriverInterface">
+      <HintPath>$(MucomDotNETDir)/Common_NET5/musicDriverInterface.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

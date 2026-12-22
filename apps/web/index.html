@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MML Editor / Player (MUCOM88)</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1><a href="#/" class="site-title">MML Community</a></h1>
+  <span class="format-badge">MUCOM88 (.muc)</span>
+  <span id="backend-info" class="muted"></span>
+  <nav class="site-nav" aria-label="サイト">
+    <a href="#/">新着・検索</a>
+    <a href="#/editor">エディタ</a>
+    <a href="#/me" id="nav-me" hidden>マイページ</a>
+    <a href="#/admin" id="nav-admin" hidden>管理</a>
+    <span id="auth-area"></span>
+  </nav>
+</header>
+
+<main>
+  <!-- Phase 4 public views (site.js renders into these; hash routing so
+       the static server needs no SPA fallback, and unlisted tokens in
+       the fragment are never sent to the server in the page URL). -->
+  <section id="view-home" class="view" aria-label="新着作品"></section>
+  <section id="view-auth" class="view" aria-label="ログイン・登録" hidden></section>
+  <section id="view-work" class="view" aria-label="作品" hidden></section>
+  <section id="view-user" class="view" aria-label="ユーザー" hidden></section>
+  <section id="view-me" class="view" aria-label="マイページ" hidden></section>
+  <section id="view-draft" class="view" aria-label="下書き編集" hidden></section>
+  <section id="view-admin" class="view" aria-label="管理" hidden></section>
+
+  <!-- Phase 3 editor. The editor-wrap + player nodes are moved into
+       the work/draft views by site.js (same 3-layer highlight stack),
+       and moved back here for the standalone editor. -->
+  <section id="view-editor" class="view" aria-label="MML Editor / Player" hidden>
+  <h2 class="view-title">MML Editor / Player</h2>
+  <div id="editor-home">
+  <div id="editor-full">
+  <section class="toolbar" aria-label="コンパイル">
+    <label>サンプル
+      <select id="sample-select"><option value="">（選択）</option></select>
+    </label>
+    <label>添付ファイル（#voice/#pcm/#@pcm用）
+      <input id="attach-input" type="file" multiple>
+    </label>
+    <span id="attach-list" class="muted"></span>
+    <button id="compile-btn" type="button">コンパイル</button>
+    <span id="compile-status" role="status"></span>
+    <span id="precision-badge" class="badge" hidden></span>
+    <span id="stale-notice" class="warn" hidden>ソースが編集されています。古いトレースは表示しません。再コンパイルしてください。</span>
+  </section>
+  <p id="precision-note" class="muted" hidden></p>
+  <p id="macro-note" class="muted" hidden>マクロ音符は定義位置をハイライトしています（呼出位置は保持されません）。</p>
+
+  <div id="editor-mount-editor">
+  <section class="editor-wrap" id="editor-wrap" aria-label="MMLエディタ">
+    <div id="gutter" aria-hidden="true"></div>
+    <div class="editor-stack">
+      <!-- Layer order (bottom to top): trace overlay (backgrounds only,
+           transparent text), syntax highlight, transparent textarea.
+           Playback updates only changed lines of the trace layer; the
+           syntax layer is rebuilt only when the source changes. -->
+      <pre id="trace-highlight" aria-hidden="true"><code id="trace-highlight-code"></code></pre>
+      <pre id="highlight" aria-hidden="true"><code id="highlight-code"></code></pre>
+      <textarea id="editor" spellcheck="false" aria-label="MMLソース"></textarea>
+    </div>
+  </section>
+
+  <section class="player" id="player-section" aria-label="プレイヤー">
+    <button id="play-btn" type="button" disabled>再生</button>
+    <button id="stop-btn" type="button" disabled>停止</button>
+    <input id="seek" type="range" min="0" max="0" step="0.01" value="0" disabled aria-label="シーク">
+    <span id="time-label">0:00.0 / 0:00.0</span>
+    <label><input id="loop-toggle" type="checkbox" disabled> ループ</label>
+    <label>音量 <input id="volume" type="range" min="0" max="1" step="0.01" value="0.8" aria-label="音量"></label>
+    <audio id="audio" preload="auto"></audio>
+  </section>
+  </div>
+  <p id="loop-note" class="muted" hidden></p>
+
+  <section class="panels">
+    <div>
+      <h2>診断</h2>
+      <ul id="diagnostics"><li class="muted">まだコンパイルしていません。</li></ul>
+    </div>
+    <div>
+      <h2>チャンネル</h2>
+      <ul id="channels"><li class="muted">コンパイル後に表示されます。</li></ul>
+    </div>
+    <div>
+      <h2>書き出し</h2>
+      <ul id="exports"><li class="muted">コンパイル後に表示されます。</li></ul>
+    </div>
+  </section>
+  </div>
+  </div>
+  </section>
+</main>
+
+<footer class="muted site-footer">
+  <p>作品の閲覧・再生、ダウンロード、再利用許可はそれぞれ別です。
+  ダウンロードできることは、再利用してよいことを意味しません。再利用可否は各作品のライセンス表示に従ってください。</p>
+</footer>
+
+<script type="module" src="/app.js"></script>
+<script type="module" src="/site.js"></script>
+</body>
+</html>

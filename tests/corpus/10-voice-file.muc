@@ -1,0 +1,6 @@
+#title Voice File Test
+#composer mml-community-site test corpus (original)
+#driver mucomDotNET
+#voice 10-voice.dat
+A C192 T120 @1 v12 o4 l4 cdef
+B C192 T120 @"CCC" v12 o4 l4 cdef

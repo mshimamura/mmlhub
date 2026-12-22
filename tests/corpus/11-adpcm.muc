@@ -1,0 +1,7 @@
+#title ADPCM Test
+#composer mml-community-site test corpus (original)
+#driver mucomDotNET
+#@pcm 1 , kick , 11-kick.wav , 100
+#@pcm 2 , snare , 11-snare.wav , 100
+A C192 T120 o4 l4 cdefgab>c
+K C192 T120 v100 l4 L [ @1c @2c ]2 @1c
