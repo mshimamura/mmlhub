@@ -16,6 +16,12 @@
  * metadata. See docs/PHASE4_T4_T6_NOTES.md for provisional choices
  * where the design is undecided.
  *
+ * Phase 5 core (S1/S2/S3/S5): process roles (MML_ROLE=all|app|worker),
+ * DB-queue WAV render jobs for the app role, compile rate limits and
+ * queue caps, /healthz + /readyz + admin metrics, structured JSON
+ * logs without secrets. The adapter contract, trace format and
+ * sourceHash + backendVersion binding are unchanged.
+ *
  * Security (PHASE4_SECURITY_AND_RIGHTS §3): session cookie HttpOnly +
  * SameSite (+ Secure when configured), only token hashes in the DB,
  * CSRF token (hash in DB, value in a non-HttpOnly cookie + header)
@@ -26,7 +32,14 @@
  * security.ts for the Argon2id deviation note.
  */
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, statSync } from "node:fs";
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
@@ -42,7 +55,13 @@ import type {
 } from "../../../packages/backend-contract/src/index.ts";
 import { BlobStore } from "./blob.ts";
 import type { Phase4Config } from "./config.ts";
-import { assertMigrated, openDatabase, transaction, type Db } from "./db.ts";
+import {
+  assertMigrated,
+  openDatabase,
+  pendingMigrations,
+  transaction,
+  type Db,
+} from "./db.ts";
 import {
   getDummyHash,
   hashPassword,
@@ -98,16 +117,20 @@ export class ApiError extends Error {
   code: string;
   /** Extra top-level response fields (e.g. {job} on publish failure). */
   details?: Record<string, unknown>;
+  /** Extra response headers (e.g. Retry-After on 429/503). */
+  headers?: Record<string, string>;
   constructor(
     status: number,
     code: string,
     message: string,
     details?: Record<string, unknown>,
+    headers?: Record<string, string>,
   ) {
     super(message);
     this.status = status;
     this.code = code;
     this.details = details;
+    this.headers = headers;
   }
 }
 
@@ -366,7 +389,8 @@ interface JobRow {
   id: string;
   project_version_id: string | null;
   draft_project_id: string | null;
-  requested_by: string;
+  /** Null only for anonymous WAV render jobs (migration 0004). */
+  requested_by: string | null;
   status: string;
   backend_id: string | null;
   backend_version: string | null;
@@ -388,6 +412,9 @@ interface JobRow {
   publish_unlisted_token_hash: string | null;
   license_id: string | null;
   changelog: string | null;
+  /** Phase 5 (migration 0004): WAV render jobs + requester IP. */
+  wav_cache_key: string | null;
+  requested_ip: string | null;
 }
 
 interface WavRender {
@@ -478,10 +505,18 @@ function validateLicenseId(value: unknown): string {
   return value;
 }
 
-const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+// Linear-time validation: a grouped-repetition regex overflows the
+// stack on multi-MB inputs (measured: ~4MiB payload -> RangeError ->
+// HTTP 500, breaking legitimate large attachment uploads).
+const BASE64_CHARS_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
 function decodeBase64(value: unknown, field: string): Buffer {
-  if (typeof value !== "string" || !BASE64_RE.test(value)) {
+  if (
+    typeof value !== "string" ||
+    value.length % 4 !== 0 ||
+    !BASE64_CHARS_RE.test(value) ||
+    (value.includes("=") && value.indexOf("=") < value.length - 2)
+  ) {
     throw badRequest("invalid_base64", `${field} must be valid base64`);
   }
   return Buffer.from(value, "base64");
@@ -644,8 +679,18 @@ export class Phase4App {
   private closed = false;
   private activeJobs = 0;
   private readonly inFlight = new Set<Promise<unknown>>();
-  private readonly jobWaiters = new Map<string, Array<() => void>>();
   private readonly wavInFlight = new Map<string, Promise<WavRender>>();
+  /** Jobs this process is executing (stale-reclaim must skip them). */
+  private readonly activeJobIds = new Set<string>();
+  /** This process's worker_heartbeats row id (worker/all roles). */
+  private readonly workerId = newId();
+  private readonly startedAtMs = Date.now();
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  /** In-process API counters for admin metrics (since process start;
+   *  compile/queue/storage aggregates come from the DB). */
+  private httpRequests = 0;
+  private httpErrors = 0;
+  private readonly httpErrorsByStatus = new Map<number, number>();
   /** Adapter-compile slots (jobs + WAV renders share the limit). */
   private compileSlotsInUse = 0;
   private readonly compileSlotWaiters: Array<() => void> = [];
@@ -669,31 +714,203 @@ export class Phase4App {
       maxTotalFileBytes: config.attachmentsTotalMaxBytes,
       maxOutputBytes: config.artifactMaxBytes,
     });
-    // Crash recovery (single-process worker assumption): jobs left
-    // 'running' by a previous process are re-queued; version creation
-    // is guarded by compile_job_id so a re-run cannot duplicate a
-    // version. Queued jobs resume automatically.
+    if (config.role !== "app") {
+      // Crash recovery is a worker responsibility: an app-role
+      // process must never steal jobs a worker is running. When no
+      // peer worker heartbeat is fresh, jobs left 'running' by a
+      // dead process are re-queued immediately (Phase 4 behaviour;
+      // version creation is guarded by compile_job_id so a re-run
+      // cannot duplicate a version). With a live peer, only stale
+      // 'running' jobs are reclaimed (see reclaimStaleRunning).
+      const peerAlive = this.freshHeartbeatCount(
+        Math.max(5, Math.ceil(config.workerPollIntervalMs / 250)),
+      ) > 0;
+      if (!peerAlive) {
+        const recovered = this.db
+          .prepare(
+            "UPDATE compile_jobs SET status = 'queued', started_at = NULL WHERE status = 'running'",
+          )
+          .run();
+        if (Number(recovered.changes) > 0) {
+          this.logEvent("info", "crash_recovery_requeued", {
+            jobs: Number(recovered.changes),
+          });
+        }
+      } else {
+        this.reclaimStaleRunning();
+      }
+      this.writeHeartbeat();
+      this.kickWorker();
+      // Poll the DB queue: in the split deployment jobs are enqueued
+      // by a separate app process, so enqueue-time kicking is not
+      // enough. The tick also refreshes the heartbeat and reclaims
+      // stale running jobs.
+      this.pollTimer = setInterval(() => {
+        if (this.closed) return;
+        try {
+          this.writeHeartbeat();
+          this.reclaimStaleRunning();
+          this.kickWorker();
+        } catch (err) {
+          this.logEvent("error", "worker_poll_failed", {
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }, config.workerPollIntervalMs);
+      // Deliberately ref'd: in a worker-only process this timer is
+      // what keeps the event loop (and thus the worker) alive.
+      // close() clears it.
+    }
+    this.logEvent("info", "process_started", { role: config.role });
+  }
+
+  /** Structured JSON log line (06 §7). Callers must only pass
+   *  non-secret fields: never passwords, session/CSRF tokens, invite
+   *  codes, unlisted tokens, or source bodies. */
+  logEvent(
+    level: "info" | "warn" | "error",
+    event: string,
+    fields: Record<string, unknown> = {},
+  ): void {
+    if (!this.config.structuredLog && !this.config.logSink) return;
+    const line = JSON.stringify({
+      ts: nowIso(),
+      level,
+      event,
+      role: this.config.role,
+      ...fields,
+    });
+    if (this.config.logSink) this.config.logSink(line);
+    else console.log(line);
+  }
+
+  /** Record one HTTP response for metrics + structured log. Path is
+   *  logged without its query string (unlisted tokens travel there). */
+  recordHttp(method: string, path: string, status: number, durationMs: number): void {
+    this.httpRequests++;
+    if (status >= 400) {
+      this.httpErrors++;
+      this.httpErrorsByStatus.set(
+        status,
+        (this.httpErrorsByStatus.get(status) ?? 0) + 1,
+      );
+    }
+    // Health probes would drown the log; metrics still count them.
+    if (path !== "/healthz" && path !== "/readyz") {
+      this.logEvent(status >= 500 ? "error" : "info", "http_request", {
+        method,
+        path,
+        status,
+        durationMs: Math.round(durationMs),
+      });
+    }
+  }
+
+  /** Client IP for rate limiting / login accounting. X-Forwarded-For
+   *  is honored only with MML_TRUST_PROXY=1 (a proxy that overwrites
+   *  the header); otherwise the socket address is authoritative. */
+  clientIp(req: IncomingMessage): string {
+    if (this.config.trustProxy) {
+      const forwarded = req.headers["x-forwarded-for"];
+      const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)
+        ?.split(",")[0]
+        ?.trim();
+      if (first && first.length <= 64 && !/[\s]/.test(first)) return first;
+    }
+    return req.socket.remoteAddress ?? "unknown";
+  }
+
+  private freshHeartbeatCount(withinSeconds: number): number {
+    const since = new Date(Date.now() - withinSeconds * 1000).toISOString();
+    const row = this.db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM worker_heartbeats WHERE last_seen_at > ? AND worker_id <> ?",
+      )
+      .get(since, this.workerId) as unknown as { n: number };
+    return row.n;
+  }
+
+  private writeHeartbeat(): void {
+    const now = nowIso();
     this.db
       .prepare(
-        "UPDATE compile_jobs SET status = 'queued', started_at = NULL WHERE status = 'running'",
+        `INSERT INTO worker_heartbeats (worker_id, role, started_at, last_seen_at, active_jobs)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(worker_id) DO UPDATE SET
+           last_seen_at = excluded.last_seen_at,
+           active_jobs = excluded.active_jobs`,
       )
-      .run();
-    this.kickWorker();
+      .run(this.workerId, this.config.role, now, now, this.activeJobs);
+    // Prune long-dead heartbeats so the table stays tiny.
+    const cutoff = new Date(
+      Date.now() - Math.max(this.config.readyzWorkerStaleSeconds, 3600) * 1000,
+    ).toISOString();
+    this.db
+      .prepare("DELETE FROM worker_heartbeats WHERE last_seen_at <= ?")
+      .run(cutoff);
+  }
+
+  /** Re-queue 'running' jobs abandoned by a crashed worker (worker
+   *  roles only). Jobs this process is executing are excluded; the
+   *  conditional UPDATE keeps concurrent reclaimers safe. */
+  private reclaimStaleRunning(): void {
+    if (this.config.role === "app" || this.config.staleRunningSeconds === 0) return;
+    const cutoff = new Date(
+      Date.now() - this.config.staleRunningSeconds * 1000,
+    ).toISOString();
+    const stale = this.db
+      .prepare(
+        `SELECT id FROM compile_jobs
+         WHERE status = 'running' AND started_at IS NOT NULL AND started_at <= ?`,
+      )
+      .all(cutoff) as unknown as Array<{ id: string }>;
+    let reclaimed = 0;
+    for (const row of stale) {
+      if (this.activeJobIds.has(row.id)) continue;
+      const updated = this.db
+        .prepare(
+          `UPDATE compile_jobs SET status = 'queued', started_at = NULL
+           WHERE id = ? AND status = 'running' AND started_at <= ?`,
+        )
+        .run(row.id, cutoff);
+      reclaimed += Number(updated.changes);
+    }
+    if (reclaimed > 0) {
+      this.logEvent("warn", "stale_running_reclaimed", { jobs: reclaimed });
+    }
   }
 
   /** Stop the worker and close the DB once in-flight jobs/renders
    *  finish. Returns a promise; existing fire-and-forget callers keep
    *  working because the DB closes after pending work drains. */
+  /** Stop claiming new jobs and close the DB once in-flight
+   *  jobs/renders finish (worker SIGTERM path: the running job
+   *  completes, queued jobs stay queued for the next worker).
+   *  Returns a promise; existing fire-and-forget callers keep
+   *  working because the DB closes after pending work drains. */
   close(): Promise<void> {
     this.closed = true;
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    const finish = () => {
+      try {
+        this.db
+          .prepare("DELETE FROM worker_heartbeats WHERE worker_id = ?")
+          .run(this.workerId);
+      } catch {
+        /* DB already closed */
+      }
+      this.logEvent("info", "process_stopping", { role: this.config.role });
+      this.db.close();
+    };
     const pending = [...this.inFlight];
     if (pending.length === 0) {
-      this.db.close();
+      finish();
       return Promise.resolve();
     }
-    return Promise.allSettled(pending).then(() => {
-      this.db.close();
-    });
+    return Promise.allSettled(pending).then(finish);
   }
 
   private track<T>(promise: Promise<T>): Promise<T> {
@@ -728,12 +945,133 @@ export class Phase4App {
   private async runAdapterCompile(
     input: MucomCompileInput,
   ): Promise<CompileResult> {
+    if (this.config.role === "app") {
+      // Defense in depth: the app role must never execute the
+      // backend, even if a future route forgets to enqueue a job.
+      throw new ApiError(
+        503,
+        "compile_unavailable_in_app_role",
+        "compilation runs in the worker role; this app process only enqueues jobs",
+      );
+    }
     await this.acquireCompileSlot();
     try {
       return await this.adapter.compile(input);
     } finally {
       this.releaseCompileSlot();
     }
+  }
+
+  /* ------------- Phase 5 S3: rate limits / queue cap ------------- */
+
+  /** Pending (queued + running) job count; the queue-length cap. */
+  private pendingJobCount(): number {
+    const row = this.db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM compile_jobs WHERE status IN ('queued', 'running')",
+      )
+      .get() as unknown as { n: number };
+    return row.n;
+  }
+
+  /** Throw 503 + Retry-After when the queue is full. Call inside the
+   *  enqueue transaction so concurrent app processes cannot both
+   *  pass the check (SQLite BEGIN IMMEDIATE serializes writers). */
+  private assertQueueCapacity(): void {
+    if (this.pendingJobCount() >= this.config.compileQueueMax) {
+      this.logEvent("warn", "queue_full", {
+        pending: this.pendingJobCount(),
+        max: this.config.compileQueueMax,
+      });
+      throw new ApiError(
+        503,
+        "compile_queue_full",
+        "compile queue is full; retry later",
+        undefined,
+        { "retry-after": String(Math.max(1, this.config.queueRetryAfterSeconds)) },
+      );
+    }
+  }
+
+  /**
+   * Consume one compile token from the per-user and per-IP buckets
+   * (persisted token buckets, migration 0004). Must be called inside
+   * a transaction; throws 429 + Retry-After without consuming from
+   * either bucket when one is empty. A limit of 0 disables a bucket;
+   * anonymous WAV renders only consume the IP bucket.
+   */
+  private consumeCompileRateLimitTx(userId: string | null, ip: string): void {
+    const buckets: Array<{ key: string; limit: number }> = [];
+    if (userId && this.config.compileRateUserPerWindow > 0) {
+      buckets.push({ key: `user:${userId}`, limit: this.config.compileRateUserPerWindow });
+    }
+    if (this.config.compileRateIpPerWindow > 0) {
+      buckets.push({ key: `ip:${ip}`, limit: this.config.compileRateIpPerWindow });
+    }
+    if (buckets.length === 0) return;
+    const nowMs = Date.now();
+    const windowMs = this.config.compileRateWindowSeconds * 1000;
+    const evaluated = buckets.map(({ key, limit }) => {
+      const capacity = limit * this.config.compileRateBurstFactor;
+      const refillPerMs = limit / windowMs;
+      const row = this.db
+        .prepare("SELECT tokens, updated_at FROM rate_limit_buckets WHERE bucket_key = ?")
+        .get(key) as unknown as { tokens: number; updated_at: string } | undefined;
+      const tokens = row
+        ? Math.min(
+            capacity,
+            row.tokens + Math.max(0, nowMs - Date.parse(row.updated_at)) * refillPerMs,
+          )
+        : capacity;
+      return { key, capacity, refillPerMs, tokens };
+    });
+    const empty = evaluated.find((b) => b.tokens < 1);
+    if (empty) {
+      const retryAfter = Math.max(
+        1,
+        Math.ceil((1 - empty.tokens) / (empty.refillPerMs * 1000)),
+      );
+      this.logEvent("warn", "compile_rate_limited", {
+        bucket: empty.key.startsWith("user:") ? "user" : "ip",
+        retryAfterSeconds: retryAfter,
+      });
+      throw new ApiError(
+        429,
+        "compile_rate_limited",
+        "too many compile requests; retry later",
+        undefined,
+        { "retry-after": String(retryAfter) },
+      );
+    }
+    const now = nowIso();
+    for (const bucket of evaluated) {
+      this.db
+        .prepare(
+          `INSERT INTO rate_limit_buckets (bucket_key, tokens, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(bucket_key) DO UPDATE SET
+             tokens = excluded.tokens, updated_at = excluded.updated_at`,
+        )
+        .run(bucket.key, bucket.tokens - 1, now);
+    }
+    // Opportunistic prune: a bucket idle longer than its full-refill
+    // time is indistinguishable from a fresh one.
+    const pruneBefore = new Date(
+      nowMs - windowMs * this.config.compileRateBurstFactor,
+    ).toISOString();
+    this.db
+      .prepare("DELETE FROM rate_limit_buckets WHERE updated_at <= ?")
+      .run(pruneBefore);
+  }
+
+  /** Rate-limit + queue-cap check for compile work that does not
+   *  create a job row (direct WAV render in all role, Phase 3
+   *  /api/compile when Phase 4 is mounted). */
+  assertDirectCompileAllowed(userId: string | null, ip: string): void {
+    transaction(this.db, () => {
+      this.assertQueueCapacity();
+      this.consumeCompileRateLimitTx(userId, ip);
+    });
   }
 
   /* ------------------------- plumbing ------------------------- */
@@ -1022,7 +1360,7 @@ export class Phase4App {
     const username = reqString(body, "username", 32);
     const password = reqString(body, "password", 1024);
     const usernameLower = username.toLowerCase();
-    const ip = req.socket.remoteAddress ?? "unknown";
+    const ip = this.clientIp(req);
     this.checkLoginRateLimit(usernameLower, ip);
     const user = this.db
       .prepare("SELECT * FROM users WHERE username_lower = ?")
@@ -2006,6 +2344,7 @@ export class Phase4App {
   private enqueueJob(input: {
     project: ProjectRow;
     requestedBy: string;
+    requestedIp: string;
     purpose: "draft" | "publish";
     options: CompileOptions;
     publishVisibility?: string | null;
@@ -2025,13 +2364,18 @@ export class Phase4App {
     const now = nowIso();
     const manifestHash = dependencyManifestHash(snapshot.manifest);
     transaction(this.db, () => {
+      // S3 limits inside the enqueue transaction: queue cap first
+      // (a full queue must not consume rate tokens), then rate.
+      this.assertQueueCapacity();
+      this.consumeCompileRateLimitTx(input.requestedBy, input.requestedIp);
       this.db
         .prepare(
           `INSERT INTO compile_jobs (id, draft_project_id, requested_by, status,
              dependency_manifest_hash, options_hash, queued_at, purpose, format_id,
              source_blob_ref, source_encoding, dependency_manifest, options_json,
-             publish_visibility, publish_unlisted_token_hash, license_id, changelog)
-           VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             publish_visibility, publish_unlisted_token_hash, license_id, changelog,
+             requested_ip)
+           VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -2050,6 +2394,7 @@ export class Phase4App {
           input.publishUnlistedTokenHash ?? null,
           input.licenseId ?? snapshot.licenseId,
           input.changelog ?? null,
+          input.requestedIp,
         );
       this.db
         .prepare(
@@ -2057,7 +2402,13 @@ export class Phase4App {
         )
         .run(id, input.project.id);
     });
-    this.kickWorker();
+    this.logEvent("info", "job_enqueued", {
+      jobId: id,
+      purpose: input.purpose,
+      projectId: input.project.id,
+    });
+    // App role only enqueues; a worker process claims the job.
+    if (this.config.role !== "app") this.kickWorker();
     return this.getJobRow(id) as JobRow;
   }
 
@@ -2067,11 +2418,11 @@ export class Phase4App {
       .get(id) as unknown as JobRow | undefined;
   }
 
-  /** DB-queue worker in the same process (design: DB queue is
-   *  enough at this scale, PHASE4_DECISIONS A3/B2). At most
-   *  compileConcurrency jobs run at once (default 1). */
+  /** Claim queued jobs up to compileConcurrency (default 1). The
+   *  conditional UPDATE makes concurrent workers safe: exactly one
+   *  claim wins. Never runs in the app role. */
   private kickWorker(): void {
-    if (this.closed) return;
+    if (this.closed || this.config.role === "app") return;
     while (this.activeJobs < this.config.compileConcurrency) {
       const next = this.db
         .prepare(
@@ -2088,14 +2439,16 @@ export class Phase4App {
         .run(nowIso(), next.id);
       if (Number(claimed.changes) === 0) continue;
       this.activeJobs++;
+      this.activeJobIds.add(next.id);
+      const startedMs = Date.now();
       const run = this.executeJob(next.id)
         .catch((err) => {
           // executeJob records failures itself; this is a last resort
           // so a worker bug cannot wedge the queue silently.
-          console.error(
-            "compile worker error:",
-            err instanceof Error ? err.message : err,
-          );
+          this.logEvent("error", "worker_crash", {
+            jobId: next.id,
+            message: err instanceof Error ? err.message : String(err),
+          });
           try {
             this.finishJob(next.id, "failed", "worker-crash", [
               {
@@ -2111,25 +2464,64 @@ export class Phase4App {
         })
         .finally(() => {
           this.activeJobs--;
-          const waiters = this.jobWaiters.get(next.id) ?? [];
-          this.jobWaiters.delete(next.id);
-          for (const resolveWaiter of waiters) resolveWaiter();
+          this.activeJobIds.delete(next.id);
+          try {
+            const finished = this.getJobRow(next.id);
+            if (finished) {
+              this.logEvent("info", "job_completed", {
+                jobId: finished.id,
+                purpose: finished.purpose,
+                status: finished.status,
+                errorCode: finished.error_code,
+                backendId: finished.backend_id,
+                backendVersion: finished.backend_version,
+                durationMs: Date.now() - startedMs,
+              });
+            }
+            this.writeHeartbeat();
+          } catch {
+            /* DB closing */
+          }
           this.kickWorker();
         });
       this.track(run);
     }
   }
 
-  private waitForJob(id: string): Promise<JobRow> {
-    const row = this.getJobRow(id);
-    if (row && ["succeeded", "failed", "cancelled"].includes(row.status)) {
-      return Promise.resolve(row);
+  /**
+   * Wait for a job to reach a terminal state by DB polling, so it
+   * works when another process (worker role) executes the job.
+   * In the app role the wait is bounded by jobWaitTimeoutMs: on
+   * timeout the caller gets 503 + Retry-After with the job snapshot
+   * to poll via GET /compile-jobs/:id (the job itself keeps
+   * running/queued; publish still completes in the worker). The
+   * all role keeps the Phase 4 unbounded wait.
+   */
+  private async waitForJob(
+    id: string,
+    timeoutMs: number = this.config.jobWaitTimeoutMs,
+  ): Promise<JobRow> {
+    const deadline =
+      this.config.role === "app"
+        ? Date.now() + timeoutMs
+        : Number.POSITIVE_INFINITY;
+    for (;;) {
+      const row = this.getJobRow(id);
+      if (!row) throw notFound("compile job not found");
+      if (["succeeded", "failed", "cancelled"].includes(row.status)) return row;
+      if (Date.now() >= deadline) {
+        throw new ApiError(
+          503,
+          "compile_job_timeout",
+          "compile job is still queued or running in the worker; poll the job for completion",
+          { job: this.serializeJob(row) },
+          { "retry-after": String(Math.max(1, this.config.queueRetryAfterSeconds)) },
+        );
+      }
+      await new Promise((resolvePromise) =>
+        setTimeout(resolvePromise, this.config.jobPollIntervalMs),
+      );
     }
-    return new Promise((resolvePromise) => {
-      const waiters = this.jobWaiters.get(id) ?? [];
-      waiters.push(() => resolvePromise(this.getJobRow(id) as JobRow));
-      this.jobWaiters.set(id, waiters);
-    });
   }
 
   private finishJob(
@@ -2239,7 +2631,12 @@ export class Phase4App {
 
   private async executeJob(jobId: string): Promise<void> {
     const job = this.getJobRow(jobId);
-    if (!job || !job.draft_project_id || !job.source_blob_ref) return;
+    if (!job) return;
+    if (job.purpose === "wav") {
+      await this.executeWavJob(job);
+      return;
+    }
+    if (!job.draft_project_id || !job.source_blob_ref) return;
     const project = this.getProjectRow(job.draft_project_id);
     if (!project || project.deleted_at) {
       this.finishJob(jobId, "cancelled", "project-deleted", [
@@ -2598,7 +2995,7 @@ export class Phase4App {
         filename: a.filename,
         sizeBytes: a.size_bytes,
       })),
-      versionId: version?.id ?? null,
+      versionId: version?.id ?? job.project_version_id ?? null,
       versionNumber: version?.version_number ?? null,
     };
   }
@@ -2617,6 +3014,7 @@ export class Phase4App {
     const job = this.enqueueJob({
       project,
       requestedBy: viewer.user.id,
+      requestedIp: this.clientIp(req),
       purpose: "draft",
       options,
     });
@@ -2746,6 +3144,7 @@ export class Phase4App {
     const job = this.enqueueJob({
       project,
       requestedBy: viewer.user.id,
+      requestedIp: this.clientIp(req),
       purpose: "publish",
       options,
       publishVisibility: visibility,
@@ -3144,107 +3543,282 @@ export class Phase4App {
     });
   }
 
-  /** WAV on-demand generation + cache (A5). Concurrent requests for
-   *  the same cache key share one render. */
-  private async getOrRenderWav(version: VersionRow): Promise<WavRender> {
-    const { cacheKey, options, optionsHash, manifestHash } =
-      this.wavCacheKeyFor(version);
+  private cachedWav(cacheKey: string): WavRender | null {
     const cached = this.db
       .prepare("SELECT * FROM artifact_cache WHERE cache_key = ?")
       .get(cacheKey) as unknown as
       | { blob_ref: string; size_bytes: number }
       | undefined;
-    if (cached && this.blobs.exists(cached.blob_ref)) {
+    if (!cached || !this.blobs.exists(cached.blob_ref)) return null;
+    this.db
+      .prepare(
+        "UPDATE artifact_cache SET last_accessed_at = ? WHERE cache_key = ?",
+      )
+      .run(nowIso(), cacheKey);
+    return {
+      cacheKey,
+      blobHash: cached.blob_ref,
+      sizeBytes: cached.size_bytes,
+      cacheHit: true,
+    };
+  }
+
+  /** Render one WAV via the adapter and store it in artifact_cache
+   *  under the composite key (A5). Worker/all roles only; broken or
+   *  unexpected-format renders are never cached. Throws ApiError 502
+   *  with diagnostics on failure. */
+  private async renderWavToCache(version: VersionRow): Promise<WavRender> {
+    const { cacheKey, options, optionsHash, manifestHash } =
+      this.wavCacheKeyFor(version);
+    const source = this.decodeSource(
+      this.blobs.get(version.source_blob_ref),
+      version.source_encoding,
+    );
+    const manifest = this.versionFiles(version.id);
+    const result = await this.runAdapterCompile(
+      this.compileInputFor(
+        SUPPORTED_FORMAT_ID,
+        source,
+        version.source_encoding,
+        manifest,
+        options,
+        ["wav"],
+      ),
+    );
+    try {
+      const wav =
+        result.status === "error"
+          ? null
+          : await this.readArtifact(result, "wav");
+      const header = wav ? parseWavHeader(wav.data) : null;
+      if (
+        !wav ||
+        !header ||
+        header.sampleRate !== 55467 ||
+        header.channels !== 2 ||
+        header.bitsPerSample !== 16 ||
+        result.sourceHash !== version.source_hash
+      ) {
+        throw new ApiError(
+          502,
+          "artifact_generation_failed",
+          "WAV rendering failed for this version",
+          { diagnostics: result.diagnostics },
+        );
+      }
+      const blob = this.blobs.put(wav.data);
+      const now = nowIso();
       this.db
         .prepare(
-          "UPDATE artifact_cache SET last_accessed_at = ? WHERE cache_key = ?",
+          `INSERT INTO artifact_cache (cache_key, source_hash,
+             dependency_manifest_hash, backend_id, backend_version,
+             options_hash, output_kind, output_format, blob_ref,
+             size_bytes, created_at, last_accessed_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'wav', ?, ?, ?, ?, ?)
+           ON CONFLICT(cache_key) DO UPDATE SET
+             blob_ref = excluded.blob_ref,
+             size_bytes = excluded.size_bytes,
+             last_accessed_at = excluded.last_accessed_at`,
         )
-        .run(nowIso(), cacheKey);
+        .run(
+          cacheKey,
+          version.source_hash,
+          manifestHash,
+          this.adapter.id,
+          this.adapter.version,
+          optionsHash,
+          WAV_OUTPUT_FORMAT,
+          blob.hash,
+          wav.data.length,
+          now,
+          now,
+        );
       return {
         cacheKey,
-        blobHash: cached.blob_ref,
-        sizeBytes: cached.size_bytes,
-        cacheHit: true,
+        blobHash: blob.hash,
+        sizeBytes: wav.data.length,
+        cacheHit: false,
       };
+    } finally {
+      await this.cleanupArtifacts(result);
     }
+  }
+
+  /** Execute a purpose='wav' job (worker/all): fill artifact_cache
+   *  for the job's composite key. Idempotent when the cache was
+   *  filled meanwhile. */
+  private async executeWavJob(job: JobRow): Promise<void> {
+    const version = job.project_version_id
+      ? (this.db
+          .prepare("SELECT * FROM project_versions WHERE id = ?")
+          .get(job.project_version_id) as unknown as VersionRow | undefined)
+      : undefined;
+    if (!version) {
+      this.finishJob(job.id, "failed", "version-not-found", [
+        {
+          severity: "error",
+          code: "version-not-found",
+          message: "published version no longer exists",
+          sourceLocation: null,
+        },
+      ]);
+      return;
+    }
+    const { cacheKey } = this.wavCacheKeyFor(version);
+    if (job.wav_cache_key && job.wav_cache_key !== cacheKey) {
+      // Backend version changed between enqueue and execution: the
+      // requested key can no longer be produced by this worker.
+      this.finishJob(job.id, "failed", "backend-version-changed", [
+        {
+          severity: "error",
+          code: "backend-version-changed",
+          message: "backend version changed since the WAV job was queued; retry the request",
+          sourceLocation: null,
+        },
+      ], { sourceHash: version.source_hash });
+      return;
+    }
+    if (this.cachedWav(cacheKey)) {
+      this.finishJob(job.id, "succeeded", null, [], {
+        sourceHash: version.source_hash,
+      });
+      return;
+    }
+    try {
+      await this.renderWavToCache(version);
+      this.finishJob(job.id, "succeeded", null, [], {
+        sourceHash: version.source_hash,
+      });
+    } catch (err) {
+      const diagnostics =
+        err instanceof ApiError &&
+        Array.isArray((err.details as { diagnostics?: unknown })?.diagnostics)
+          ? ((err.details as { diagnostics: Diagnostic[] }).diagnostics)
+          : [
+              {
+                severity: "error" as const,
+                code: "artifact-generation-failed",
+                message: "WAV rendering failed for this version",
+                sourceLocation: null,
+              },
+            ];
+      const firstError = diagnostics.find((d) => d.severity === "error");
+      this.finishJob(
+        job.id,
+        "failed",
+        firstError?.code ?? "artifact-generation-failed",
+        diagnostics,
+        { sourceHash: version.source_hash },
+      );
+    }
+  }
+
+  /**
+   * Enqueue (or join) the WAV render job for a cache key. Duplicate
+   * active jobs for the same key are prevented by the partial unique
+   * index (migration 0004) plus a check inside the enqueue
+   * transaction; joining an existing job consumes no rate token and
+   * no queue slot. Returns the job id and whether it was created.
+   */
+  private enqueueWavJob(
+    version: VersionRow,
+    cacheKey: string,
+    requester: { userId: string | null; ip: string },
+  ): { jobId: string; created: boolean } {
+    const { options, optionsHash, manifestHash } = this.wavCacheKeyFor(version);
+    let result: { jobId: string; created: boolean } | null = null;
+    transaction(this.db, () => {
+      const active = this.db
+        .prepare(
+          `SELECT id FROM compile_jobs WHERE purpose = 'wav'
+             AND wav_cache_key = ? AND status IN ('queued', 'running')
+           ORDER BY queued_at LIMIT 1`,
+        )
+        .get(cacheKey) as unknown as { id: string } | undefined;
+      if (active) {
+        result = { jobId: active.id, created: false };
+        return;
+      }
+      this.assertQueueCapacity();
+      this.consumeCompileRateLimitTx(requester.userId, requester.ip);
+      const id = newId();
+      this.db
+        .prepare(
+          `INSERT INTO compile_jobs (id, project_version_id, requested_by, status,
+             dependency_manifest_hash, options_hash, queued_at, purpose, format_id,
+             source_blob_ref, source_encoding, dependency_manifest, options_json,
+             wav_cache_key, requested_ip, source_hash)
+           VALUES (?, ?, ?, 'queued', ?, ?, ?, 'wav', ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          version.id,
+          requester.userId,
+          manifestHash,
+          optionsHash,
+          nowIso(),
+          SUPPORTED_FORMAT_ID,
+          version.source_blob_ref,
+          version.source_encoding,
+          version.dependency_manifest,
+          JSON.stringify(options),
+          cacheKey,
+          requester.ip,
+          version.source_hash,
+        );
+      result = { jobId: id, created: true };
+    });
+    const enqueued = result as { jobId: string; created: boolean };
+    if (enqueued.created) {
+      this.logEvent("info", "job_enqueued", {
+        jobId: enqueued.jobId,
+        purpose: "wav",
+        versionId: version.id,
+      });
+    }
+    return enqueued;
+  }
+
+  /**
+   * WAV on-demand generation + cache (A5). Cache hits are never
+   * rate-limited. On a miss: the app role enqueues a purpose='wav'
+   * job and polls for the worker to fill artifact_cache (bounded by
+   * jobWaitTimeoutMs, then 503 + Retry-After); all/worker render
+   * directly, sharing one in-flight render per cache key. New
+   * renders consume compile rate tokens and respect the queue cap.
+   */
+  private async getOrRenderWav(
+    version: VersionRow,
+    requester: { userId: string | null; ip: string },
+  ): Promise<WavRender> {
+    const { cacheKey } = this.wavCacheKeyFor(version);
+    const hit = this.cachedWav(cacheKey);
+    if (hit) return hit;
+
+    if (this.config.role === "app") {
+      const { jobId } = this.enqueueWavJob(version, cacheKey, requester);
+      const finished = await this.waitForJob(jobId, this.config.wavWaitTimeoutMs);
+      const rendered = this.cachedWav(cacheKey);
+      if (finished.status === "succeeded" && rendered) {
+        return { ...rendered, cacheHit: false };
+      }
+      throw new ApiError(
+        502,
+        "artifact_generation_failed",
+        "WAV rendering failed for this version",
+        {
+          diagnostics: finished.diagnostics
+            ? JSON.parse(finished.diagnostics)
+            : [],
+          job: this.serializeJob(finished),
+        },
+      );
+    }
+
     const existing = this.wavInFlight.get(cacheKey);
     if (existing) return existing;
-    const render = this.track(
-      (async (): Promise<WavRender> => {
-        const source = this.decodeSource(
-          this.blobs.get(version.source_blob_ref),
-          version.source_encoding,
-        );
-        const manifest = this.versionFiles(version.id);
-        const result = await this.runAdapterCompile(
-          this.compileInputFor(
-            SUPPORTED_FORMAT_ID,
-            source,
-            version.source_encoding,
-            manifest,
-            options,
-            ["wav"],
-          ),
-        );
-        try {
-          const wav =
-            result.status === "error"
-              ? null
-              : await this.readArtifact(result, "wav");
-          const header = wav ? parseWavHeader(wav.data) : null;
-          if (
-            !wav ||
-            !header ||
-            header.sampleRate !== 55467 ||
-            header.channels !== 2 ||
-            header.bitsPerSample !== 16
-          ) {
-            // Never cache a broken or unexpected-format render.
-            throw new ApiError(
-              502,
-              "artifact_generation_failed",
-              "WAV rendering failed for this version",
-              { diagnostics: result.diagnostics },
-            );
-          }
-          const blob = this.blobs.put(wav.data);
-          const now = nowIso();
-          this.db
-            .prepare(
-              `INSERT INTO artifact_cache (cache_key, source_hash,
-                 dependency_manifest_hash, backend_id, backend_version,
-                 options_hash, output_kind, output_format, blob_ref,
-                 size_bytes, created_at, last_accessed_at)
-               VALUES (?, ?, ?, ?, ?, ?, 'wav', ?, ?, ?, ?, ?)
-               ON CONFLICT(cache_key) DO UPDATE SET
-                 blob_ref = excluded.blob_ref,
-                 size_bytes = excluded.size_bytes,
-                 last_accessed_at = excluded.last_accessed_at`,
-            )
-            .run(
-              cacheKey,
-              version.source_hash,
-              manifestHash,
-              this.adapter.id,
-              this.adapter.version,
-              optionsHash,
-              WAV_OUTPUT_FORMAT,
-              blob.hash,
-              wav.data.length,
-              now,
-              now,
-            );
-          return {
-            cacheKey,
-            blobHash: blob.hash,
-            sizeBytes: wav.data.length,
-            cacheHit: false,
-          };
-        } finally {
-          await this.cleanupArtifacts(result);
-        }
-      })(),
-    );
+    this.assertDirectCompileAllowed(requester.userId, requester.ip);
+    const render = this.track(this.renderWavToCache(version));
     this.wavInFlight.set(cacheKey, render);
     try {
       return await render;
@@ -3267,7 +3841,10 @@ export class Phase4App {
     }
     this.requireDownloadAllowed(project, viewer);
     if (kind === "wav") {
-      const wav = await this.getOrRenderWav(version);
+      const wav = await this.getOrRenderWav(version, {
+        userId: viewer?.user.id ?? null,
+        ip: this.clientIp(req),
+      });
       this.sendBlobFile(req, res, wav.blobHash, "audio/wav", "attachment", "main.wav", {
         "x-artifact-cache": wav.cacheHit ? "hit" : "miss",
       });
@@ -3324,8 +3901,11 @@ export class Phase4App {
     id: string,
     n: string,
   ): Promise<void> {
-    const { version } = this.versionForContent(req, url, id, n);
-    const wav = await this.getOrRenderWav(version);
+    const { version, viewer } = this.versionForContent(req, url, id, n);
+    const wav = await this.getOrRenderWav(version, {
+      userId: viewer?.user.id ?? null,
+      ip: this.clientIp(req),
+    });
     this.sendBlobFile(req, res, wav.blobHash, "audio/wav", "inline", "main.wav", {
       "x-artifact-cache": wav.cacheHit ? "hit" : "miss",
     });
@@ -4066,6 +4646,282 @@ export class Phase4App {
     });
   }
 
+  /* ------------- Phase 5 S5: health / readiness / metrics ------------- */
+
+  /** Liveness: the process is up and answering. No dependency checks. */
+  health(): { status: number; body: Record<string, unknown> } {
+    return {
+      status: 200,
+      body: {
+        status: "ok",
+        role: this.config.role,
+        uptimeSeconds: Math.floor((Date.now() - this.startedAtMs) / 1000),
+      },
+    };
+  }
+
+  private workerLiveness(): {
+    freshHeartbeats: number;
+    lastHeartbeatAt: string | null;
+    lastJobActivityAt: string | null;
+    queued: number;
+    running: number;
+    oldestQueuedAgeSeconds: number | null;
+    live: boolean;
+  } {
+    const staleSeconds = this.config.readyzWorkerStaleSeconds;
+    const since = new Date(Date.now() - staleSeconds * 1000).toISOString();
+    const heartbeats = this.db
+      .prepare(
+        `SELECT COUNT(*) AS fresh, MAX(last_seen_at) AS last_seen
+         FROM worker_heartbeats WHERE last_seen_at > ?`,
+      )
+      .get(since) as unknown as { fresh: number; last_seen: string | null };
+    const activity = this.db
+      .prepare(
+        `SELECT MAX(COALESCE(finished_at, started_at)) AS last_activity
+         FROM compile_jobs WHERE started_at IS NOT NULL`,
+      )
+      .get() as unknown as { last_activity: string | null };
+    const queue = this.db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued,
+           SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS running,
+           MIN(CASE WHEN status = 'queued' THEN queued_at END) AS oldest_queued
+         FROM compile_jobs WHERE status IN ('queued', 'running')`,
+      )
+      .get() as unknown as {
+      queued: number | null;
+      running: number | null;
+      oldest_queued: string | null;
+    };
+    const recentActivity =
+      activity.last_activity !== null && activity.last_activity > since;
+    return {
+      freshHeartbeats: heartbeats.fresh,
+      lastHeartbeatAt: heartbeats.last_seen,
+      lastJobActivityAt: activity.last_activity,
+      queued: queue.queued ?? 0,
+      running: queue.running ?? 0,
+      oldestQueuedAgeSeconds: queue.oldest_queued
+        ? Math.max(0, Math.floor((Date.now() - Date.parse(queue.oldest_queued)) / 1000))
+        : null,
+      // A live worker either heartbeats or has visibly processed a
+      // job recently (covers workers predating heartbeats).
+      live: heartbeats.fresh > 0 || recentActivity,
+    };
+  }
+
+  /**
+   * Readiness: DB reachable, migrations applied, blob storage
+   * writable, and (app role) a live worker present. Criteria are
+   * settings (readyzWorkerStaleSeconds / readyzQueueStaleSeconds /
+   * readyzRequireWorker). 200 when ready, 503 otherwise, with the
+   * per-check detail either way.
+   */
+  readiness(): { status: number; body: Record<string, unknown> } {
+    const checks: Record<string, Record<string, unknown>> = {};
+    let ready = true;
+    try {
+      this.db.prepare("SELECT 1").get();
+      checks.database = { ok: true };
+    } catch (err) {
+      ready = false;
+      checks.database = {
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+    try {
+      const pending = pendingMigrations(this.db).map((m) => m.name);
+      checks.migrations = { ok: pending.length === 0, pending };
+      if (pending.length > 0) ready = false;
+    } catch (err) {
+      ready = false;
+      checks.migrations = {
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+    try {
+      const probe = join(this.config.blobDir, "tmp", `.readyz-${newId()}`);
+      writeFileSync(probe, "ok");
+      unlinkSync(probe);
+      checks.blobStorage = { ok: true };
+    } catch (err) {
+      ready = false;
+      checks.blobStorage = {
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+    try {
+      const worker = this.workerLiveness();
+      const required =
+        this.config.role === "app" && this.config.readyzRequireWorker;
+      const queueStalled =
+        worker.oldestQueuedAgeSeconds !== null &&
+        worker.oldestQueuedAgeSeconds > this.config.readyzQueueStaleSeconds &&
+        !worker.live;
+      const ok = !required || (worker.live && !queueStalled);
+      if (!ok) ready = false;
+      checks.worker = {
+        ok,
+        required,
+        live: worker.live,
+        freshHeartbeats: worker.freshHeartbeats,
+        lastHeartbeatAt: worker.lastHeartbeatAt,
+        lastJobActivityAt: worker.lastJobActivityAt,
+        queued: worker.queued,
+        running: worker.running,
+        oldestQueuedAgeSeconds: worker.oldestQueuedAgeSeconds,
+        queueStalled,
+      };
+    } catch (err) {
+      ready = false;
+      checks.worker = {
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+    return {
+      status: ready ? 200 : 503,
+      body: {
+        status: ready ? "ready" : "not_ready",
+        role: this.config.role,
+        checks,
+      },
+    };
+  }
+
+  /** Admin metrics (06 §7): compile success/failure/timeout and
+   *  processing time by backend, queue length, storage usage, API
+   *  error counts. Compile/queue/storage are DB aggregates over all
+   *  time; API counters are since this process started. */
+  private handleAdminMetrics(req: IncomingMessage, res: ServerResponse): void {
+    this.requireAdmin(req);
+    const totals = this.db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+           SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
+           SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+           SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
+           SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued,
+           SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS running,
+           SUM(CASE WHEN error_code = 'timeout' THEN 1 ELSE 0 END) AS timeout,
+           SUM(CASE WHEN error_code = 'worker-crash' THEN 1 ELSE 0 END) AS worker_crash
+         FROM compile_jobs`,
+      )
+      .get() as unknown as Record<string, number | null>;
+    const byPurpose = this.db
+      .prepare(
+        `SELECT purpose, COUNT(*) AS total,
+           SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
+           SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+         FROM compile_jobs GROUP BY purpose ORDER BY purpose`,
+      )
+      .all() as unknown as Array<Record<string, unknown>>;
+    const byBackend = this.db
+      .prepare(
+        `SELECT backend_id, backend_version, COUNT(*) AS total,
+           SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
+           SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+           SUM(CASE WHEN error_code = 'timeout' THEN 1 ELSE 0 END) AS timeout,
+           AVG(CASE WHEN started_at IS NOT NULL AND finished_at IS NOT NULL
+                 THEN (julianday(finished_at) - julianday(started_at)) * 86400000 END)
+             AS avg_duration_ms,
+           MAX(CASE WHEN started_at IS NOT NULL AND finished_at IS NOT NULL
+                 THEN (julianday(finished_at) - julianday(started_at)) * 86400000 END)
+             AS max_duration_ms,
+           SUM(CASE WHEN started_at IS NOT NULL AND finished_at IS NOT NULL
+                 THEN (julianday(finished_at) - julianday(started_at)) * 86400000 END)
+             AS total_duration_ms
+         FROM compile_jobs
+         WHERE backend_id IS NOT NULL
+         GROUP BY backend_id, backend_version
+         ORDER BY backend_id, backend_version`,
+      )
+      .all() as unknown as Array<Record<string, unknown>>;
+    const storage = this.db
+      .prepare(
+        `SELECT (SELECT COUNT(*) FROM blobs) AS blob_count,
+                (SELECT COALESCE(SUM(size_bytes), 0) FROM blobs) AS blob_bytes,
+                (SELECT COUNT(*) FROM artifact_cache) AS cache_count,
+                (SELECT COALESCE(SUM(size_bytes), 0) FROM artifact_cache) AS cache_bytes`,
+      )
+      .get() as unknown as Record<string, number>;
+    const worker = this.workerLiveness();
+    let dbBytes: number | null = null;
+    try {
+      dbBytes = statSync(this.config.dbPath).size;
+    } catch {
+      dbBytes = null;
+    }
+    const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
+    this.sendJson(res, 200, {
+      generatedAt: nowIso(),
+      role: this.config.role,
+      uptimeSeconds: Math.floor((Date.now() - this.startedAtMs) / 1000),
+      compile: {
+        total: num(totals.total),
+        succeeded: num(totals.succeeded),
+        failed: num(totals.failed),
+        cancelled: num(totals.cancelled),
+        timeout: num(totals.timeout),
+        workerCrash: num(totals.worker_crash),
+        byPurpose: byPurpose.map((row) => ({
+          purpose: row.purpose,
+          total: num(row.total),
+          succeeded: num(row.succeeded),
+          failed: num(row.failed),
+        })),
+        byBackend: byBackend.map((row) => ({
+          backendId: row.backend_id,
+          backendVersion: row.backend_version,
+          total: num(row.total),
+          succeeded: num(row.succeeded),
+          failed: num(row.failed),
+          timeout: num(row.timeout),
+          avgDurationMs:
+            row.avg_duration_ms === null ? null : Math.round(Number(row.avg_duration_ms)),
+          maxDurationMs:
+            row.max_duration_ms === null ? null : Math.round(Number(row.max_duration_ms)),
+          totalDurationMs:
+            row.total_duration_ms === null
+              ? null
+              : Math.round(Number(row.total_duration_ms)),
+        })),
+      },
+      queue: {
+        queued: worker.queued,
+        running: worker.running,
+        pending: worker.queued + worker.running,
+        max: this.config.compileQueueMax,
+        oldestQueuedAgeSeconds: worker.oldestQueuedAgeSeconds,
+      },
+      storage: {
+        blobCount: num(storage.blob_count),
+        blobBytes: num(storage.blob_bytes),
+        artifactCacheCount: num(storage.cache_count),
+        artifactCacheBytes: num(storage.cache_bytes),
+        dbBytes,
+      },
+      api: {
+        requests: this.httpRequests,
+        errors: this.httpErrors,
+        errorsByStatus: Object.fromEntries(this.httpErrorsByStatus),
+      },
+      worker: {
+        live: worker.live,
+        freshHeartbeats: worker.freshHeartbeats,
+        lastHeartbeatAt: worker.lastHeartbeatAt,
+        lastJobActivityAt: worker.lastJobActivityAt,
+        activeJobsLocal: this.activeJobs,
+      },
+    });
+  }
+
   /* ------------------------- router ------------------------- */
 
   /** Handle a /api/v1/* request. Returns true when handled. */
@@ -4076,7 +4932,18 @@ export class Phase4App {
   ): Promise<boolean> {
     const path = url.pathname;
     if (path !== "/api/v1" && !path.startsWith("/api/v1/")) return false;
+    const startedMs = Date.now();
+    res.once("finish", () =>
+      this.recordHttp(req.method ?? "GET", path, res.statusCode, Date.now() - startedMs),
+    );
     try {
+      if (this.config.role === "worker") {
+        throw new ApiError(
+          503,
+          "worker_role_no_http",
+          "this process runs in the worker role and serves no HTTP API",
+        );
+      }
       const method = req.method ?? "GET";
       const seg = path.split("/").filter((s) => s !== "");
       // seg: ["api", "v1", ...]
@@ -4126,7 +4993,9 @@ export class Phase4App {
       } else if (rest[0] === "admin") {
         // Admin operations (T6). Note: no PATCH/DELETE route exists
         // for admin/actions — the audit log is append-only.
-        if (method === "GET" && rest.join("/") === "admin/projects") {
+        if (method === "GET" && rest.join("/") === "admin/metrics") {
+          this.handleAdminMetrics(req, res);
+        } else if (method === "GET" && rest.join("/") === "admin/projects") {
           this.handleAdminListProjects(req, res, url);
         } else if (
           method === "POST" &&
@@ -4294,13 +5163,22 @@ export class Phase4App {
       }
     } catch (err) {
       if (err instanceof ApiError) {
-        this.sendJson(res, err.status, {
-          error: { code: err.code, message: err.message },
-          ...(err.details ?? {}),
-        });
+        this.sendJson(
+          res,
+          err.status,
+          {
+            error: { code: err.code, message: err.message },
+            ...(err.details ?? {}),
+          },
+          err.headers ?? {},
+        );
       } else {
         // Never leak internals (or request data) in error responses.
-        console.error("phase4 api error:", err instanceof Error ? err.message : err);
+        this.logEvent("error", "api_internal_error", {
+          method: req.method ?? "GET",
+          path,
+          message: err instanceof Error ? err.message : String(err),
+        });
         this.sendJson(res, 500, {
           error: { code: "internal_error", message: "internal error" },
         });
@@ -4308,4 +5186,33 @@ export class Phase4App {
     }
     return true;
   }
+}
+
+/**
+ * Run as a compile worker process (scripts/worker.ts, or server.ts
+ * with MML_ROLE=worker): no HTTP listener, DB-queue polling only.
+ * SIGTERM/SIGINT stop claiming new jobs and wait for the running
+ * job to finish before resolving; a second signal exits immediately.
+ */
+export async function runWorkerProcess(
+  config: Phase4Config,
+): Promise<void> {
+  if (config.role === "app") {
+    throw new Error("worker process requires MML_ROLE=worker (or all)");
+  }
+  const app = new Phase4App(config);
+  await new Promise<void>((resolvePromise) => {
+    let stopping = false;
+    const onSignal = (signal: NodeJS.Signals) => {
+      if (stopping) {
+        app.logEvent("warn", "worker_force_exit", { signal });
+        process.exit(1);
+      }
+      stopping = true;
+      app.logEvent("info", "worker_stopping", { signal });
+      void app.close().then(() => resolvePromise());
+    };
+    process.once("SIGTERM", onSignal);
+    process.once("SIGINT", onSignal);
+  });
 }

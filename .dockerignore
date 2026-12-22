@@ -1,0 +1,45 @@
+# Build context exclusions. The images copy only apps/, packages/,
+# backends/, scripts/ and THIRD_PARTY_NOTICES.md (see Dockerfile);
+# everything below is either fetched/built inside the image, runtime
+# data, or must never leak into an image layer.
+
+# VCS / local tooling
+.git/
+.tools/
+
+# Runtime data and backups (live in Docker volumes, never in images)
+data/
+backups/
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# Secrets / local configuration
+.env
+.env.*
+!.env.example
+Caddyfile
+
+# Dependencies and build outputs (no npm deps are used at runtime;
+# .NET obj/bin are rebuilt by the tools-build stage)
+node_modules/
+dist/
+**/obj/
+**/bin/
+
+# Generated audio/compile artifacts
+*.mub
+*.vgm
+*.wav
+
+# Tests and generated fixtures (not needed to run; run tests on the host)
+tests/
+
+# Documentation and repo meta (not needed at runtime)
+docs/
+README.md
+docker-compose.yml
+Dockerfile
+.dockerignore
+Caddyfile.example

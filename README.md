@@ -3,17 +3,38 @@
 複数のMML形式に対応するブラウザMMLエディタ／プレイヤーと作品投稿・共有サイト。
 仕様書は `docs/` (まず `docs/README.md` と `docs/00_PROJECT_BRIEF.md`)。
 
-現在の状態: Phase 4 (投稿・共有) まで実施済み。T0ハイライト差分更新化、
-T1 DB基盤、T2認証/招待、T3プロジェクト/下書き/添付、T4コンパイル/公開/
-成果物/WAVキャッシュ、T5公開面UI、T6管理者操作/権利侵害申立て記録、
-T7削除・GC・バックアップ整合性、T8統合テスト (全テスト通過)。
-ブラウザ実機確認は未実施。ライセンス等の未確定事項は未確定のまま
-(`docs/PHASE4_DECISIONS.md` 参照)。
+現在の状態: Phase 5 (セルフホスト・安定化) まで実施済み。Phase 4で
+投稿・共有 (認証/招待、プロジェクト/下書き/添付、コンパイル/公開/
+成果物/WAVキャッシュ、公開面UI、管理者操作、削除・GC・バックアップ) を、
+Phase 5でDocker Compose app/worker分離、レート制限・キュー上限、
+構造化ログ・ヘルスチェック・メトリクス、バックアップ自動化構成、
+E2E・異常入力テストを実施 (全テスト14件通過)。
+Docker実機での起動確認は未実施。ライセンス等の未確定事項は未確定のまま
+(`docs/PHASE4_DECISIONS.md`、`docs/PHASE5_DECISIONS.md` 参照)。
 詳細は `docs/IMPLEMENTATION_STATUS.md`、`docs/PHASE0_VERIFICATION.md`、
 `docs/PHASE4_T1_T3_NOTES.md`、`docs/PHASE4_T4_T6_NOTES.md`、
 `docs/PHASE4_T5_NOTES.md`、`docs/PHASE4_T7_NOTES.md`。
 
-## ローカル起動
+## Docker Compose起動 (セルフホスト推奨)
+
+app (HTTP) と worker (コンパイル、ネットワーク遮断・非root・read-only FS・
+リソース制限) を分離する構成。イメージは各運用者がローカルでビルドする
+(公開配布はしない。GPL配布条件が未確定のため、`docs/PHASE5_DECISIONS.md` P5-2)。
+手順の詳細・TLS/プロキシ注意・バックアップ自動化・障害対応は
+`docs/SELF_HOSTING.md`、アップグレードは `docs/UPGRADE.md`。
+
+```bash
+cp .env.example .env
+docker compose build
+docker compose --profile ops run --rm migrate
+docker compose --profile ops run --rm -e MML_ADMIN_PASSWORD='...' \
+  ops node scripts/create-admin.ts --username admin
+docker compose up -d   # http://127.0.0.1:4173/
+# 任意: docker compose --profile backup up -d   (定期バックアップ)
+# 任意: cp Caddyfile.example Caddyfile && docker compose --profile caddy up -d
+```
+
+## ローカル起動 (非Docker)
 
 前提: Node.js 22以上、git、curl。
 
@@ -41,9 +62,13 @@ apps/api/                    最小APIサーバー (Node標準httpのみ)
 packages/backend-contract/   Backend Adapter 共通型
 packages/trace/              トレース型・ループ展開・同期ロジック
 backends/mucomdotnet/        MUCOM88 backend (Adapter + .NET sidecar、本体は同梱しない)
-scripts/                     mucomDotNET取得・ビルド
+scripts/                     mucomDotNET取得・ビルド、管理/バックアップCLI、運用例
 tests/                       コーパスと自動テスト
 .tools/                      検証用隔離環境 (gitignore対象、同梱しない)
+Dockerfile                   app/workerイメージ定義 (マルチステージ、ローカルビルド専用)
+docker-compose.yml           app/worker分離、ops/backup/caddy任意プロファイル
+.env.example                 設定項目一覧 (cp .env.example .env)
+Caddyfile.example            任意のTLSリバースプロキシ例
 ```
 
 依存ライセンスは `THIRD_PARTY_NOTICES.md`。mucomDotNETはGPL-3.0、

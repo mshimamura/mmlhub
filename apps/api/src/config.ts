@@ -1,5 +1,5 @@
 /**
- * Phase 4 runtime configuration.
+ * Phase 4/5 runtime configuration.
  *
  * Values the design leaves undecided (PHASE4_DECISIONS / PHASE4_API /
  * PHASE4_DB_SCHEMA "未確定" items) are exposed here as settings with
@@ -11,7 +11,15 @@
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+/** Process role (Phase 5 S1, PHASE5_DECISIONS P5-1): "all" serves
+ *  HTTP and executes compile jobs in-process (the Phase 4 behaviour),
+ *  "app" serves HTTP only and never executes the backend adapter
+ *  (jobs/WAV renders go to the DB queue for a worker), "worker"
+ *  executes DB-queue jobs only and serves no HTTP. */
+export type MmlRole = "all" | "app" | "worker";
+
 export interface Phase4Config {
+  role: MmlRole;
   dataDir: string;
   dbPath: string;
   blobDir: string;
@@ -48,9 +56,67 @@ export interface Phase4Config {
   compileTimeoutMs: number;
   /** Largest single generated artifact (e.g. WAV) accepted. */
   artifactMaxBytes: number;
+  /** Trust X-Forwarded-For for client-IP purposes (rate limits,
+   *  login accounting). Only enable behind a reverse proxy that
+   *  overwrites the header; default uses the socket address. */
+  trustProxy: boolean;
+  /** Phase 5 S3 compile rate limits (P5-6 initial values are
+   *  provisional / undecided, hence settings): sustained token-bucket
+   *  refill of N compile requests (draft job / publish / WAV render)
+   *  per window, per user and per IP. 0 disables that bucket.
+   *  Bucket capacity is limit * compileRateBurstFactor so a normal
+   *  draft-compile -> publish -> WAV sequence is not throttled while
+   *  the sustained rate stays at the configured value. */
+  compileRateUserPerWindow: number;
+  compileRateIpPerWindow: number;
+  compileRateWindowSeconds: number;
+  compileRateBurstFactor: number;
+  /** Max pending (queued + running) compile jobs; beyond this new
+   *  compile/publish/WAV requests get 503 + Retry-After (P5-6
+   *  example: 32). */
+  compileQueueMax: number;
+  /** Retry-After seconds sent with queue-full / job-wait timeouts. */
+  queueRetryAfterSeconds: number;
+  /** How long an "app" role request waits (DB polling) for a worker
+   *  to finish a publish/WAV job before answering 503 + Retry-After
+   *  with the job to poll. "all" keeps the Phase 4 wait-forever
+   *  behaviour. */
+  jobWaitTimeoutMs: number;
+  /** Same bound for app-role WAV render waits (audio playback). */
+  wavWaitTimeoutMs: number;
+  /** DB polling interval for job completion waits (app role). */
+  jobPollIntervalMs: number;
+  /** Worker DB-queue polling interval (also the heartbeat cadence). */
+  workerPollIntervalMs: number;
+  /** A job left 'running' longer than this is assumed abandoned
+   *  (worker crash) and re-queued by a worker. 0 disables. Must
+   *  exceed the longest legitimate job (main + VGM compiles). */
+  staleRunningSeconds: number;
+  /** /readyz worker-liveness criteria (app role): a worker heartbeat
+   *  or job activity newer than this counts as a live worker. */
+  readyzWorkerStaleSeconds: number;
+  /** /readyz: oldest queued job age reported / used with the worker
+   *  check to flag a stalled queue. */
+  readyzQueueStaleSeconds: number;
+  /** /readyz in app role fails when no live worker is seen. Set
+   *  MML_READYZ_REQUIRE_WORKER=0 for an intentionally worker-less
+   *  (read-only) deployment. */
+  readyzRequireWorker: boolean;
+  /** Structured JSON log lines to stdout. MML_STRUCTURED_LOG=0 off. */
+  structuredLog: boolean;
+  /** Test hook: receives each structured log line instead of stdout. */
+  logSink?: (line: string) => void;
 }
 
 const repoRoot = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
+
+function boolEnv(env: NodeJS.ProcessEnv, name: string, fallback: boolean): boolean {
+  const raw = env[name];
+  if (raw === undefined || raw === "") return fallback;
+  if (raw === "1" || raw === "true") return true;
+  if (raw === "0" || raw === "false") return false;
+  throw new Error(`${name} must be 1/true or 0/false`);
+}
 
 function intEnv(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
   const raw = env[name];
@@ -77,7 +143,13 @@ export function loadConfig(
   if (sameSite !== "Lax" && sameSite !== "Strict") {
     throw new Error("MML_COOKIE_SAMESITE must be 'Lax' or 'Strict'");
   }
+  const role = env.MML_ROLE ?? "all";
+  if (role !== "all" && role !== "app" && role !== "worker") {
+    throw new Error("MML_ROLE must be 'all', 'app' or 'worker'");
+  }
+  const compileTimeoutMs = intEnv(env, "MML_COMPILE_TIMEOUT_MS", 15_000);
   const config: Phase4Config = {
+    role,
     dataDir,
     dbPath: resolve(env.MML_DB_PATH ?? join(dataDir, "app.sqlite")),
     blobDir: resolve(env.MML_BLOB_DIR ?? join(dataDir, "blobs")),
@@ -107,9 +179,37 @@ export function loadConfig(
     blobGcGraceDays: intEnv(env, "MML_BLOB_GC_GRACE_DAYS", 7),
     backupDir: resolve(env.MML_BACKUP_DIR ?? join(dataDir, "backups")),
     suspendedDraftEdit,
+    // P5-6's example is simultaneous 2, but the Phase 4 default of 1
+    // is kept: each compile spawns .NET tool processes whose memory
+    // footprint has not been measured for parallel runs (S2), and
+    // raising the default would double peak load on existing
+    // single-host installs. Set MML_COMPILE_CONCURRENCY=2 (or run
+    // more worker processes) after measuring.
     compileConcurrency: intEnv(env, "MML_COMPILE_CONCURRENCY", 1),
-    compileTimeoutMs: intEnv(env, "MML_COMPILE_TIMEOUT_MS", 15_000),
+    compileTimeoutMs,
     artifactMaxBytes: intEnv(env, "MML_ARTIFACT_MAX_BYTES", 256 * 1024 * 1024),
+    trustProxy: boolEnv(env, "MML_TRUST_PROXY", false),
+    compileRateUserPerWindow: intEnv(env, "MML_COMPILE_RATE_USER_PER_MINUTE", 10),
+    compileRateIpPerWindow: intEnv(env, "MML_COMPILE_RATE_IP_PER_MINUTE", 60),
+    compileRateWindowSeconds: intEnv(env, "MML_COMPILE_RATE_WINDOW_SECONDS", 60),
+    compileRateBurstFactor: intEnv(env, "MML_COMPILE_RATE_BURST_FACTOR", 2),
+    compileQueueMax: intEnv(env, "MML_COMPILE_QUEUE_MAX", 32),
+    queueRetryAfterSeconds: intEnv(env, "MML_QUEUE_RETRY_AFTER_SECONDS", 5),
+    jobWaitTimeoutMs: intEnv(env, "MML_JOB_WAIT_TIMEOUT_MS", 120_000),
+    wavWaitTimeoutMs: intEnv(env, "MML_WAV_WAIT_TIMEOUT_MS", 120_000),
+    jobPollIntervalMs: intEnv(env, "MML_JOB_POLL_INTERVAL_MS", 250),
+    workerPollIntervalMs: intEnv(env, "MML_WORKER_POLL_INTERVAL_MS", 500),
+    // Default comfortably above a worst-case job (2 compiles at the
+    // configured timeout plus artifact handling).
+    staleRunningSeconds: intEnv(
+      env,
+      "MML_STALE_RUNNING_SECONDS",
+      Math.max(300, Math.ceil((compileTimeoutMs * 4) / 1000)),
+    ),
+    readyzWorkerStaleSeconds: intEnv(env, "MML_READYZ_WORKER_STALE_SECONDS", 120),
+    readyzQueueStaleSeconds: intEnv(env, "MML_READYZ_QUEUE_STALE_SECONDS", 60),
+    readyzRequireWorker: boolEnv(env, "MML_READYZ_REQUIRE_WORKER", true),
+    structuredLog: boolEnv(env, "MML_STRUCTURED_LOG", true),
   };
   const merged = { ...config, ...overrides };
   if (!Number.isInteger(merged.compileConcurrency) || merged.compileConcurrency < 1) {
@@ -117,6 +217,34 @@ export function loadConfig(
   }
   if (merged.compileTimeoutMs < 1) {
     throw new Error("compileTimeoutMs must be positive");
+  }
+  if (merged.role !== "all" && merged.role !== "app" && merged.role !== "worker") {
+    throw new Error("role must be 'all', 'app' or 'worker'");
+  }
+  for (const key of [
+    "compileRateWindowSeconds",
+    "compileRateBurstFactor",
+    "compileQueueMax",
+    "jobWaitTimeoutMs",
+    "wavWaitTimeoutMs",
+    "jobPollIntervalMs",
+    "workerPollIntervalMs",
+    "readyzWorkerStaleSeconds",
+    "readyzQueueStaleSeconds",
+  ] as const) {
+    if (!Number.isInteger(merged[key]) || merged[key] < 1) {
+      throw new Error(`${key} must be a positive integer`);
+    }
+  }
+  for (const key of [
+    "compileRateUserPerWindow",
+    "compileRateIpPerWindow",
+    "queueRetryAfterSeconds",
+    "staleRunningSeconds",
+  ] as const) {
+    if (!Number.isInteger(merged[key]) || merged[key] < 0) {
+      throw new Error(`${key} must be a non-negative integer`);
+    }
   }
   for (const key of ["deleteRetentionDays", "blobGcGraceDays"] as const) {
     if (!Number.isInteger(merged[key]) || merged[key] < 0) {

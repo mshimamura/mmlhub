@@ -66,19 +66,34 @@ export function runIsolated(command: string, args: string[], opts: RunOptions): 
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let settled = false;
+    const settle = (exitCode: number | null, extraStderr = "") => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        exitCode,
+        timedOut,
+        stdout,
+        stderr: stderr + extraStderr,
+        durationMs: Date.now() - started,
+      });
+    };
     const timer = setTimeout(() => {
       timedOut = true;
       try { process.kill(-child.pid!, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* gone */ } }
+      // Do not wait indefinitely for 'close': a killed process tree
+      // can keep stdio pipes open (measured: timeout return took
+      // timeout+10s). Give a short grace period, then force-settle.
+      setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        settle(null);
+      }, 2000).unref();
     }, opts.timeoutMs);
     child.stdout.on("data", (d: Buffer) => { if (stdout.length < cap) stdout += d.toString("utf8", 0, cap - stdout.length); });
     child.stderr.on("data", (d: Buffer) => { if (stderr.length < cap) stderr += d.toString("utf8", 0, cap - stderr.length); });
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      resolve({ exitCode: null, timedOut, stdout, stderr: stderr + String(err), durationMs: Date.now() - started });
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ exitCode: code, timedOut, stdout, stderr, durationMs: Date.now() - started });
-    });
+    child.on("error", (err) => settle(null, String(err)));
+    child.on("close", (code) => settle(code));
   });
 }

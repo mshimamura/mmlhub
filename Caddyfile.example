@@ -1,0 +1,44 @@
+# Example Caddyfile for the OPTIONAL caddy Compose profile (P5-3).
+#
+# Usage:
+#   cp Caddyfile.example Caddyfile
+#   # set MML_DOMAIN in .env to your public hostname, and:
+#   #   MML_COOKIE_SECURE=1
+#   #   MML_TRUST_PROXY=1
+#   docker compose --profile caddy up -d
+#
+# Requirements for automatic TLS: DNS for MML_DOMAIN points at this
+# host and ports 80/443 are reachable from the internet (ACME HTTP/TLS
+# challenge). For a purely local trial, MML_DOMAIN=localhost makes
+# Caddy issue a locally-trusted certificate instead.
+#
+# TLS notes (docs/SELF_HOSTING.md has the full checklist):
+# - HTTPS is mandatory for any non-local deployment: session cookies
+#   must never travel over plain HTTP (MML_COOKIE_SECURE=1).
+# - HSTS is set below. Only keep it once HTTPS works reliably for the
+#   domain; browsers will refuse plain HTTP for max-age seconds.
+# - Caddy sets X-Forwarded-For/-Proto/-Host. The app only trusts them
+#   when MML_TRUST_PROXY=1, which is safe ONLY because the app port is
+#   bound to 127.0.0.1 and reachable solely through this proxy. If you
+#   expose the app port directly, set MML_TRUST_PROXY=0 or clients can
+#   spoof their IP (rate limits / login throttling would be bypassed).
+
+{$MML_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+		# Hide the proxy banner; the app sets its own headers too.
+		-Server
+	}
+
+	# Uploads are capped by the app (MML_SOURCE_MAX_BYTES /
+	# MML_ATTACHMENTS_TOTAL_MAX_BYTES); this is a coarse outer bound.
+	request_body {
+		max_size 32MB
+	}
+
+	reverse_proxy app:4173
+}

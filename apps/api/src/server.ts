@@ -14,7 +14,15 @@
  * MML_PHASE4=1 or MML_DATA_DIR is set, so Phase 3 tests/tools are
  * unaffected.
  *
+ * Phase 5 roles (MML_ROLE): "all" (default) is the Phase 3+4
+ * behaviour; "app" serves HTTP only — compile/publish/WAV work is
+ * enqueued for a worker and POST /api/compile answers 503; "worker"
+ * serves no HTTP (see scripts/worker.ts; running this file with
+ * MML_ROLE=worker also starts the worker instead of listening).
+ *
  * Routes:
+ *   GET  /healthz                liveness
+ *   GET  /readyz                 readiness (DB/migrations/blob/worker)
  *   GET  /                       apps/web/index.html (and static assets)
  *   GET  /vendor/trace-sync.js   packages/trace/src/sync.ts with types
  *                                stripped, so the browser runs the exact
@@ -40,8 +48,8 @@ import {
   MucomDotNetAdapter,
   decodeShiftJis,
 } from "../../../backends/mucomdotnet/src/index.ts";
-import { loadConfig, type Phase4Config } from "./config.ts";
-import { Phase4App } from "./phase4.ts";
+import { loadConfig, type MmlRole, type Phase4Config } from "./config.ts";
+import { ApiError, Phase4App, runWorkerProcess } from "./phase4.ts";
 
 const repoRoot = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const webRoot = join(repoRoot, "apps", "web");
@@ -187,10 +195,55 @@ export function createAppServer(options: AppServerOptions = {}) {
   ) {
     phase4 = new Phase4App(loadConfig());
   }
+  // Role for the Phase 3 surface: from the mounted Phase 4 config,
+  // else from the environment (validated by loadConfig).
+  const role: MmlRole = phase4
+    ? phase4.config.role
+    : loadConfig({ MML_ROLE: process.env.MML_ROLE }).role;
   const server = createServer(async (req, res) => {
+    const startedMs = Date.now();
     try {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const path = decodeURIComponent(url.pathname);
+      const isV1 = path === "/api/v1" || path.startsWith("/api/v1/");
+      if (phase4 && !isV1) {
+        res.once("finish", () =>
+          phase4.recordHttp(
+            req.method ?? "GET",
+            path,
+            res.statusCode,
+            Date.now() - startedMs,
+          ),
+        );
+      }
+
+      if (req.method === "GET" && path === "/healthz") {
+        if (phase4) {
+          const health = phase4.health();
+          sendJson(res, health.status, health.body);
+        } else {
+          sendJson(res, 200, { status: "ok", role });
+        }
+        return;
+      }
+      if (req.method === "GET" && path === "/readyz") {
+        if (phase4) {
+          const readiness = phase4.readiness();
+          sendJson(res, readiness.status, readiness.body);
+        } else {
+          sendJson(res, 503, {
+            status: "not_ready",
+            role,
+            checks: {
+              phase4: {
+                ok: false,
+                message: "Phase 4 API is not enabled on this server",
+              },
+            },
+          });
+        }
+        return;
+      }
 
       if (path === "/api/v1" || path.startsWith("/api/v1/")) {
         if (!phase4) {
@@ -209,6 +262,25 @@ export function createAppServer(options: AppServerOptions = {}) {
       }
 
       if (req.method === "POST" && path === "/api/compile") {
+        if (role !== "all") {
+          // The Phase 3 editor compile executes the adapter in this
+          // process, which the app/worker roles must not do. The
+          // supported path is /api/v1 compile jobs + a worker.
+          sendJson(res, 503, {
+            error: {
+              code: "compile_unavailable_in_app_role",
+              message:
+                `POST /api/compile is unavailable in the ${role} role; ` +
+                "use /api/v1 compile jobs executed by a worker",
+            },
+          });
+          return;
+        }
+        if (phase4) {
+          // Unauthenticated editor compile still consumes the IP
+          // compile budget when Phase 4 (and its limits) is mounted.
+          phase4.assertDirectCompileAllowed(null, phase4.clientIp(req));
+        }
         await handleCompile(req, res);
         return;
       }
@@ -261,10 +333,38 @@ export function createAppServer(options: AppServerOptions = {}) {
       }
       sendJson(res, 404, { error: "not found" });
     } catch (err) {
-      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      if (err instanceof ApiError) {
+        const data = JSON.stringify({
+          error: { code: err.code, message: err.message },
+          ...(err.details ?? {}),
+        });
+        res.writeHead(err.status, {
+          "content-type": "application/json; charset=utf-8",
+          "content-length": Buffer.byteLength(data),
+          ...(err.headers ?? {}),
+        });
+        res.end(data);
+        return;
+      }
+      // Never leak internals in error responses.
+      if (phase4) {
+        phase4.logEvent("error", "api_internal_error", {
+          method: req.method ?? "GET",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      } else {
+        console.error(err instanceof Error ? err.message : err);
+      }
+      sendJson(res, 500, {
+        error: { code: "internal_error", message: "internal error" },
+      });
     }
   });
-  if (phase4) server.on("close", () => phase4.close());
+  if (phase4) server.on("close", () => void phase4.close());
   return server;
 }
 
@@ -272,16 +372,30 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const port = Number(process.env.PORT ?? 4173);
   const host = process.env.HOST ?? "127.0.0.1";
   try {
+    const config = loadConfig();
+    if (config.role === "worker") {
+      // No HTTP listener in the worker role (scripts/worker.ts is
+      // the dedicated entry point; this keeps a single-entrypoint
+      // deployment working).
+      await runWorkerProcess(config);
+      process.exit(0);
+    }
     const phase4Enabled = process.env.MML_PHASE4 !== "0";
     const server = createAppServer(
-      phase4Enabled ? { phase4: loadConfig() } : { phase4: false },
+      phase4Enabled ? { phase4: config } : { phase4: false },
     );
     server.listen(port, host, () => {
       console.log(
         `MML Editor/Player: http://${host}:${port}/ (artifacts: ${artifactDir}, ` +
-          `phase4: ${phase4Enabled ? "enabled" : "disabled"})`,
+          `phase4: ${phase4Enabled ? "enabled" : "disabled"}, role: ${config.role})`,
       );
     });
+    for (const signal of ["SIGTERM", "SIGINT"] as const) {
+      process.once(signal, () => {
+        server.close(() => process.exit(0));
+        server.closeAllConnections?.();
+      });
+    }
   } catch (err) {
     // Includes the unapplied-migration startup stop (PHASE4_DB_SCHEMA §4).
     console.error(err instanceof Error ? err.message : err);

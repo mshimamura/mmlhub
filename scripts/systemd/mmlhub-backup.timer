@@ -1,0 +1,17 @@
+# Example systemd timer: daily backup (Phase 5 P5-4).
+# Frequency is a provisional default (B4 undecided); adjust to taste.
+# Persistent=true runs a missed backup after downtime instead of
+# skipping it. RandomizedDelaySec spreads load if several timers
+# share the host.
+
+[Unit]
+Description=Daily MML community site backup
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30m
+Unit=mmlhub-backup.service
+
+[Install]
+WantedBy=timers.target

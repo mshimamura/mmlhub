@@ -1,0 +1,39 @@
+# Example systemd unit: one-shot backup for a NON-Docker install
+# (Phase 5 P5-4). For the Compose deployment use the `backup`
+# profile instead, or point ExecStart at:
+#   docker compose --profile backup run --rm -e MML_BACKUP_ONCE=1 backup
+# (run from the directory containing docker-compose.yml; set
+# WorkingDirectory accordingly and drop the Environment lines below).
+#
+# Install (adjust User/paths first):
+#   sudo cp scripts/systemd/mmlhub-backup.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now mmlhub-backup.timer
+# Check results:
+#   systemctl list-timers mmlhub-backup.timer
+#   journalctl -u mmlhub-backup.service
+# A failed backup makes the unit fail (visible in `systemctl --failed`);
+# wire OnFailure= to your own alerting if you need notifications.
+
+[Unit]
+Description=MML community site backup (backup + verify + prune)
+After=network.target
+
+[Service]
+Type=oneshot
+# Run as the same unprivileged user that owns the data directory.
+User=mmlhub
+WorkingDirectory=/opt/mmlhub
+Environment=MML_BACKUP_ONCE=1
+Environment=MML_DATA_DIR=/var/lib/mmlhub/data
+# Keep backups on a different disk/filesystem than the data if you
+# can, and copy them off-host; see docs/SELF_HOSTING.md.
+Environment=MML_BACKUP_DIR=/var/lib/mmlhub/backups
+Environment=MML_BACKUP_KEEP=7
+ExecStart=/usr/bin/env bash scripts/backup-loop.sh
+# Hardening (the backup only needs its two directories):
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/mmlhub/data /var/lib/mmlhub/backups

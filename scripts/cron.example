@@ -1,0 +1,13 @@
+# Example cron entries (Phase 5 P5-4). Prefer the systemd timer
+# (scripts/systemd/) or the Compose `backup` profile where available;
+# cron has no missed-run catch-up and weaker failure visibility.
+#
+# Install with `crontab -e` as the user that owns the data directory.
+# Adjust paths. Output is appended to a log; check it after failures
+# (a silent cron backup that stopped working is worse than none).
+
+# Non-Docker install: daily at 03:17, keep 7 generations.
+17 3 * * * cd /opt/mmlhub && MML_BACKUP_ONCE=1 MML_DATA_DIR=/var/lib/mmlhub/data MML_BACKUP_DIR=/var/lib/mmlhub/backups MML_BACKUP_KEEP=7 bash scripts/backup-loop.sh >> /var/log/mmlhub-backup.log 2>&1
+
+# Compose deployment alternative (one-shot in the backup profile):
+#17 3 * * * cd /opt/mmlhub && docker compose --profile backup run --rm -e MML_BACKUP_ONCE=1 backup >> /var/log/mmlhub-backup.log 2>&1
