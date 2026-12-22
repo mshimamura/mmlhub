@@ -1,0 +1,15 @@
+.tools/
+node_modules/
+dist/
+obj/
+bin/
+*.mub
+*.vgm
+*.wav
+data/
+# Generated test fixtures (node tests/corpus/gen-attachments.mjs)
+tests/corpus/03-sjis.muc
+tests/corpus/10-voice.dat
+tests/corpus/11-kick.wav
+tests/corpus/11-snare.wav
+tests/corpus/11-packed.bin
