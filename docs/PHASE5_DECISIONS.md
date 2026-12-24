@@ -132,7 +132,8 @@
 - [ ] THIRD_PARTY_NOTICESの最終確認（MIT表示含む）
 - [ ] 利用規約・プライバシーポリシー文面の法的レビュー【法務】
 - [ ] 耳コピ/アレンジ投稿ポリシー文面、申立て窓口の確定【法務】
-- [ ] 07仕様書のMDSound記述（作者回答より古い）の更新
+- [ ] 収益モデル（寄付・広告・課金の有無）と耳コピ/アレンジ投稿ポリシーの整合【法務】（2026-12-22深夜の相談で追加。広告・課金は営利と見なされ申立ての火種になり得るため、寄付のみ＋使途明示が推奨案。未決定）
+- [x] 07仕様書のMDSound記述（作者回答より古い）の更新（2026-12-24更新済み。GPL対応ソース提供方法等の未確定事項は未確定のまま）
 - [ ] 本番隔離（P5-1）とレート制限（P5-6）の実装・検証
 - [ ] バックアップ自動化と復元訓練（P5-4）
 - [ ] セキュリティ自己点検（06 §2〜§5の各項目を実測で確認）
@@ -143,7 +144,7 @@
 | 日付 | 項目 | 内容 | 備考 |
 |---|---|---|---|
 | 2026-12-22 | — | Phase 5設計文書を作成（実装なし） | 推奨案は未承認。ユーザーレビュー待ち |
-| 2026-12-22 | P5-1 | 推奨案(a) Docker Compose app/worker分離を採用し、S1定義を作成（Dockerfileマルチステージ、workerはnetwork none・非root・read-only FS・cgroup制限、共有dataボリューム、/healthz healthcheck） | 制限値は初期値（実測はS2）。Docker実機確認は未実施 |
+| 2026-12-22 | P5-1 | 推奨案(a) Docker Compose app/worker分離を採用し、S1定義を作成（Dockerfileマルチステージ、workerはnetwork none・非root・read-only FS・cgroup制限、共有dataボリューム、/healthz healthcheck） | 制限値は初期値（実測はS2）。Docker実機確認は2026-12-22にミニPCで実施済み（/readyz ready） |
 | 2026-12-22 | P5-2 | 推奨案(a) 取得スクリプト方式継続を採用。mucomDotNETはイメージビルド時に取得し、イメージの公開配布はしない旨をDockerfile・Compose・SELF_HOSTING・UPGRADEに明記 | GPL配布条件・対応ソースは未確定のまま。ADR0018 Blocked維持 |
 | 2026-12-22 | P5-3 | 推奨案(c)＋(a)任意プロファイルを採用。appは127.0.0.1バインド既定、Caddyは任意プロファイル（Caddyfile.example）で提供し、HTTPS必須・Secure Cookie・HSTS・信頼ヘッダ範囲（MML_TRUST_PROXY）をSELF_HOSTINGに明記 | 公開インスタンス運用は別判断のまま |
 | 2026-12-22 | P5-4 | 推奨案(a) timer実行を採用。Compose任意backupサービス（scripts/backup-loop.sh: 作成→検証→世代整理）、systemd timer例、cron例を提供 | 頻度・世代数・保存先・暗号化は未確定のまま（初期値案: 日次・7世代・ローカル別ボリューム、設定可能） |

@@ -1,6 +1,6 @@
 # kuma氏へのライセンス確認文面（送信済み）
 
-作成: 2026-12-22。2026-12-22に `kuma4649/mucomDotNET` へ GitHub Issue #21 として送信済み: https://github.com/kuma4649/mucomDotNET/issues/21 （回答待ち）
+作成: 2026-12-22。2026-12-22に `kuma4649/mucomDotNET` へ GitHub Issue #21 として送信済み: https://github.com/kuma4649/mucomDotNET/issues/21 （2026-12-22に作者回答あり: musicDriverInterface.dll=MIT、MDSound.dll=GPL-3.0。本文は送信時の記録として保持）
 理由: 回答が公開記録として残り、セルフホストする第三者も同じ根拠を参照できるため。
 個人宛ての許可ではなく「ライセンスの明示」をお願いする形にしてある。
 

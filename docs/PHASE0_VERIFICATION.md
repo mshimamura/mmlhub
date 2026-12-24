@@ -7,6 +7,14 @@
 mucomDotNET は既存クローン (workspace/mml-counterstrike/mucomDotNET、同一リビジョン) から
 `.tools/mucomDotNET` へ隔離コピーしてビルド・実行した。本リポジトリへは同梱していない。
 
+> **後日更新（2026-12-22）**: 本レポート中の「musicDriverInterface.dll /
+> MDSound.dll はライセンス未確認」という前提は、作者回答
+> （kuma4649/mucomDotNET Issue #21）で解消済み
+> （musicDriverInterface.dll=MIT、MDSound.dll=GPL-3.0）。
+> ただしGPL依存のバイナリ配布時の対応ソース提供方法は未確定であり、
+> 同梱・再配布の保留はその範囲で継続する（`RIGHTS_STATUS_REVIEW.md`）。
+> 以下の本文は検証時点の記録として保持する。
+
 ## 1. 結論
 
 - **Linuxビルド・実行: 成功**。Console (.muc→.mub)、Vgm (.mub→.vgm)、
