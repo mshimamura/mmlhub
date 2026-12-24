@@ -49,6 +49,12 @@ export interface Phase4Config {
   backupDir: string;
   /** Whether a posting-suspended owner may still edit drafts (undecided). */
   suspendedDraftEdit: "allow" | "deny";
+  /** Ear-copy policy (adopted 2026-12-24, docs/EARCOPY_POLICY_OPTIONS.md
+   *  plan D): initially arrangement/ear_copy works may not be public
+   *  (unlisted/private only). Set MML_DERIVATIVE_PUBLIC_ALLOWED=1 only
+   *  after the expansion conditions (still undecided) are settled;
+   *  that single switch is the plan-B migration. Default: restricted. */
+  derivativePublicAllowed: boolean;
   /** Compile jobs / WAV renders running at once (B2, undecided;
    *  initial value 1). */
   compileConcurrency: number;
@@ -179,6 +185,11 @@ export function loadConfig(
     blobGcGraceDays: intEnv(env, "MML_BLOB_GC_GRACE_DAYS", 7),
     backupDir: resolve(env.MML_BACKUP_DIR ?? join(dataDir, "backups")),
     suspendedDraftEdit,
+    derivativePublicAllowed: boolEnv(
+      env,
+      "MML_DERIVATIVE_PUBLIC_ALLOWED",
+      false,
+    ),
     // P5-6's example is simultaneous 2, but the Phase 4 default of 1
     // is kept: each compile spawns .NET tool processes whose memory
     // footprint has not been measured for parallel runs (S2), and
@@ -217,6 +228,9 @@ export function loadConfig(
   }
   if (merged.compileTimeoutMs < 1) {
     throw new Error("compileTimeoutMs must be positive");
+  }
+  if (typeof merged.derivativePublicAllowed !== "boolean") {
+    throw new Error("derivativePublicAllowed must be a boolean");
   }
   if (merged.role !== "all" && merged.role !== "app" && merged.role !== "worker") {
     throw new Error("role must be 'all', 'app' or 'worker'");

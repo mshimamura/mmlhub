@@ -278,14 +278,17 @@ try {
   /* Public intent before publish: still invisible to non-owners.
    * Publication (version + published_at, set by T4 publish) is
    * simulated in the DB here; the real flow is phase4-publish. */
+  // Ear-copy policy (plan D initial stage): a public work must be
+  // declared original; arrangement/ear_copy public is rejected
+  // (covered in tests/earcopy-policy.test.mjs).
   r = await alice.patch(`/api/v1/projects/${id}`, {
     visibility: "public",
-    workKind: "arrangement",
+    workKind: "original",
     sourceDownloadEnabled: true,
     licenseId: "all-rights-reserved",
   });
   assert.equal(r.status, 200);
-  assert.equal(r.json.project.workKind, "arrangement");
+  assert.equal(r.json.project.workKind, "original");
   assert.equal(r.json.project.licenseId, "all-rights-reserved");
   r = await anon.get(`/api/v1/projects/${id}`);
   assert.equal(r.status, 404, "unpublished public-intent work is invisible");

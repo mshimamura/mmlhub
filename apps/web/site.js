@@ -68,6 +68,24 @@ const VISIBILITIES = {
   unlisted: "限定公開（トークンURL）",
   private: "非公開（自分のみ）",
 };
+// Ear-copy policy (plan D initial stage, docs/EARCOPY_POLICY_OPTIONS.md):
+// arrangement/ear_copy works cannot be public; unlisted/private only.
+// The server enforces this; the UI only explains and pre-empts it.
+const DERIVATIVE_KINDS = new Set(["arrangement", "ear_copy"]);
+const LICENSE_SCOPE_NOTICE =
+  "ライセンス表示は投稿者自身の権利範囲に限られ、第三者（原曲等）の" +
+  "権利を許諾するものではありません。CCライセンスで公開した" +
+  "バージョンの許諾は、条件を守る受領者に対して原則取り消せません。";
+function derivativePolicyNotice(restricted) {
+  if (!restricted) return null;
+  return el("p", {
+    class: "warn",
+    text: "現在の投稿ポリシー（段階導入の初期段階）では、アレンジ／" +
+      "耳コピ作品は一般公開できません。限定公開（トークンURL）か" +
+      "非公開で投稿してください。限定公開でも原曲の権利問題が" +
+      "解消するわけではありません。" + LICENSE_SCOPE_NOTICE,
+  });
+}
 const MODERATION = {
   normal: "通常",
   hidden_by_admin: "管理者により非公開化中",
@@ -285,6 +303,7 @@ function rightsNotice(project, licenseId) {
   const licenseLine = el("p", {}, ["ライセンス: ", licenseDisplay(licenseId)]);
   if (license) licenseLine.append(el("span", { class: "muted", text: ` — ${license.note}` }));
   box.append(licenseLine);
+  box.append(p(LICENSE_SCOPE_NOTICE, "muted"));
   if (project.workKind && project.workKind !== "original") {
     box.append(p(
       "この作品はアレンジ／耳コピとして申告されています。原曲の権利は" +
@@ -331,6 +350,12 @@ function projectCard(project, { showState = false } = {}) {
     if (!project.publishedAt) {
       badges.append(" ", el("span", { class: "badge", text: "未公開（下書き）" }));
     }
+    if (project.publicVisibilityRestricted && project.visibility === "public") {
+      badges.append(" ", el("span", {
+        class: "badge badge-warn",
+        text: "投稿ポリシーにより外部には非表示（限定公開／非公開へ変更してください）",
+      }));
+    }
   }
   card.append(badges);
   if (project.description) {
@@ -360,6 +385,7 @@ function pager(baseHash, offset, limit, total, hasNext) {
 /* ---------------- app state / routing --------------------------------- */
 
 let me = null;               // publicUser of the viewer, or null
+let postingPolicy = { derivativePublicAllowed: false }; // from /api/v1/me
 let phase4Available = true;  // false when the API answers 503
 let routeSeq = 0;            // guards async renders against navigation
 let currentDraft = null;     // { id, autosaveTimer, syncedAttachments:Set }
@@ -984,6 +1010,7 @@ async function renderMe(seq, query) {
       api("GET", `/api/v1/me/projects?limit=${limit}&offset=${offset}`),
     ]);
     me = meRes.user;
+    postingPolicy = meRes.postingPolicy ?? { derivativePublicAllowed: false };
     renderAuthArea();
     projectsData = projectsRes;
   } catch (err) {
@@ -1073,6 +1100,18 @@ async function renderMe(seq, query) {
   const newVisibility = visibilitySelect("private");
   const newLicense = licenseSelect("all-rights-reserved");
   const newDownload = el("input", { type: "checkbox", checked: true });
+  const newPolicyNotice = el("div");
+  const syncNewPolicy = () => {
+    const restricted = !postingPolicy.derivativePublicAllowed &&
+      DERIVATIVE_KINDS.has(newWorkKind.value);
+    newPolicyNotice.replaceChildren(
+      ...(restricted ? [derivativePolicyNotice(true)] : []));
+    if (restricted && newVisibility.value === "public") {
+      newVisibility.value = "unlisted";
+    }
+  };
+  newWorkKind.addEventListener("change", syncNewPolicy);
+  newVisibility.addEventListener("change", syncNewPolicy);
   const newStatus = el("p", { role: "status" });
   const newForm = el("form", {
     class: "form",
@@ -1107,8 +1146,9 @@ async function renderMe(seq, query) {
       "オリジナル／アレンジ／耳コピを申告してください。原曲の権利はライセンス選択では解消しません。"),
     field("公開範囲", newVisibility,
       "公開はコンパイル成功後に有効になります。まず下書きとして作成されます。"),
+    newPolicyNotice,
     field("ライセンス", newLicense,
-      "既定は All Rights Reserved。CCライセンスで公開したバージョンの許諾は取り消せません。"),
+      "既定は All Rights Reserved。" + LICENSE_SCOPE_NOTICE),
     el("label", { class: "form-field form-check" }, [
       newDownload,
       " ソース／成果物のダウンロードを許可する（閲覧・再生とは別設定。再利用可否はライセンスで決まります）",
@@ -1229,6 +1269,26 @@ async function renderDraft(seq, id) {
     checked: Boolean(project.sourceDownloadEnabled),
   });
   const changelog = textInput({ maxlength: "2000", placeholder: "このバージョンの変更メモ（任意）" });
+  const policyNotice = el("div");
+  const syncPolicy = () => {
+    const restricted = !project.derivativePublicAllowed &&
+      DERIVATIVE_KINDS.has(workKind.value);
+    const nodes = [];
+    if (restricted) nodes.push(derivativePolicyNotice(true));
+    if (restricted && visibility.value === "public") {
+      nodes.push(el("p", {
+        class: "warn",
+        text: "この作品は現在「公開」設定ですが、投稿ポリシーにより" +
+          "外部には表示されていません。保存するには公開範囲を" +
+          "限定公開／非公開に変更してください（保存データ自体は" +
+          "書き換えられていません）。",
+      }));
+    }
+    policyNotice.replaceChildren(...nodes);
+  };
+  workKind.addEventListener("change", syncPolicy);
+  visibility.addEventListener("change", syncPolicy);
+  syncPolicy();
   const status = el("p", { role: "status" });
   const saveStatus = el("p", { class: "muted", role: "status" });
   const diagBox = el("div");
@@ -1243,8 +1303,9 @@ async function renderDraft(seq, id) {
     field("種別申告", workKind),
     field("公開範囲", visibility,
       "未公開の間は公開範囲を広げても外部には見えません。publish時に有効になります。"),
+    policyNotice,
     field("ライセンス（次回publishに適用）", license,
-      "既存バージョンのライセンスは変わりません。CCライセンスで公開したバージョンの許諾は取り消せません。"),
+      "既存バージョンのライセンスは変わりません。" + LICENSE_SCOPE_NOTICE),
     el("label", { class: "form-field form-check" }, [
       downloadEnabled,
       " ソース／成果物のダウンロードを許可する（閲覧・再生とは別。再利用可否はライセンスで決まります）",

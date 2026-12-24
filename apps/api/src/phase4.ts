@@ -84,6 +84,16 @@ export const LICENSE_IDS = [
   "cc0-1.0",
 ] as const;
 export const WORK_KINDS = ["original", "arrangement", "ear_copy"] as const;
+/** Work kinds based on a third party's original work. Under the
+ *  ear-copy policy adopted 2026-12-24 (plan D, initial stage = plan C;
+ *  docs/EARCOPY_POLICY_OPTIONS.md) these may not be "public" unless
+ *  config.derivativePublicAllowed is enabled after the (undecided)
+ *  expansion conditions are settled. Unlisted/private stay allowed;
+ *  that does not by itself resolve the underlying rights. */
+export const DERIVATIVE_WORK_KINDS = ["arrangement", "ear_copy"] as const;
+export function isDerivativeWorkKind(workKind: string): boolean {
+  return (DERIVATIVE_WORK_KINDS as readonly string[]).includes(workKind);
+}
 export const VISIBILITIES = ["public", "unlisted", "private"] as const;
 const USERNAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{2,31}$/;
 const SESSION_COOKIE = "mml_session";
@@ -1401,7 +1411,15 @@ export class Phase4App {
 
   private handleMe(req: IncomingMessage, res: ServerResponse): void {
     const viewer = this.requireViewer(req);
-    this.sendJson(res, 200, { user: this.publicUser(viewer.user) });
+    this.sendJson(res, 200, {
+      user: this.publicUser(viewer.user),
+      // Posting policy for UI affordances; the server re-enforces it
+      // on every write regardless of what the UI shows.
+      postingPolicy: {
+        derivativePublicAllowed: this.config.derivativePublicAllowed,
+        derivativeWorkKinds: [...DERIVATIVE_WORK_KINDS],
+      },
+    });
   }
 
   private async handlePatchMe(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -1611,6 +1629,15 @@ export class Phase4App {
       formatId: row.format_id,
       visibility: row.visibility,
       workKind: row.work_kind,
+      // True when the ear-copy policy bars this work from public
+      // visibility (plan D initial stage). A pre-existing public
+      // derivative work is suppressed for non-owners (see
+      // projectForView) until the owner narrows visibility or the
+      // policy is relaxed; its stored visibility is not rewritten.
+      publicVisibilityRestricted:
+        !this.config.derivativePublicAllowed &&
+        isDerivativeWorkKind(row.work_kind),
+      derivativePublicAllowed: this.config.derivativePublicAllowed,
       sourceDownloadEnabled: row.source_download_enabled === 1,
       artifactDownloadEnabled:
         row.artifact_download_enabled === null
@@ -1664,6 +1691,13 @@ export class Phase4App {
     if (isOwner || isAdmin) return row;
     if (row.moderation_state !== "normal") throw notFound("project not found");
     if (!row.published_at || !row.latest_version_id) {
+      throw notFound("project not found");
+    }
+    // Pre-existing public derivative work under the restricted
+    // ear-copy policy: treated as not publicly exposed (404, same
+    // as private) without rewriting the owner's stored visibility,
+    // so relaxing the policy restores it. Owner/admin returned above.
+    if (this.publicExposureRestricted(row)) {
       throw notFound("project not found");
     }
     if (row.visibility === "public") return row;
@@ -1734,6 +1768,33 @@ export class Phase4App {
     }
   }
 
+  /** Ear-copy policy (plan D initial stage): derivative works
+   *  (arrangement/ear_copy) cannot be public. Enforced server-side
+   *  on create / patch / publish; read paths additionally suppress
+   *  pre-existing public derivative works for non-owners. */
+  private assertVisibilityAllowed(workKind: string, visibility: string): void {
+    if (
+      !this.config.derivativePublicAllowed &&
+      visibility === "public" &&
+      isDerivativeWorkKind(workKind)
+    ) {
+      throw new ApiError(
+        403,
+        "derivative_public_restricted",
+        "arrangement/ear_copy works cannot be public under the current " +
+          "posting policy; use unlisted or private",
+      );
+    }
+  }
+
+  private publicExposureRestricted(row: ProjectRow): boolean {
+    return (
+      !this.config.derivativePublicAllowed &&
+      row.visibility === "public" &&
+      isDerivativeWorkKind(row.work_kind)
+    );
+  }
+
   private async handleCreateProject(
     req: IncomingMessage,
     res: ServerResponse,
@@ -1759,6 +1820,7 @@ export class Phase4App {
         `workKind is required and must be one of: ${WORK_KINDS.join(", ")}`,
       );
     }
+    this.assertVisibilityAllowed(body.workKind as string, visibility as string);
     const licenseId =
       body.licenseId === undefined
         ? "all-rights-reserved"
@@ -1835,6 +1897,11 @@ export class Phase4App {
       "p.moderation_state = 'normal'",
       "p.deleted_at IS NULL",
       "p.published_at IS NOT NULL",
+      // Ear-copy policy: pre-existing public derivative works are
+      // not listed while public derivative posting is restricted.
+      ...(this.config.derivativePublicAllowed
+        ? []
+        : ["p.work_kind NOT IN ('arrangement', 'ear_copy')"]),
     ];
     const params: unknown[] = [];
     if (q) {
@@ -1944,6 +2011,11 @@ export class Phase4App {
       }
       workKind = body.workKind as string;
     }
+    // Resulting combination must satisfy the ear-copy policy. This
+    // also means a pre-existing public derivative work cannot be
+    // saved as-is; the owner must narrow visibility (or re-declare
+    // as original) in the same update. Narrowing always passes.
+    this.assertVisibilityAllowed(workKind, visibility);
     let sourceDownloadEnabled = row.source_download_enabled;
     if (body.sourceDownloadEnabled !== undefined) {
       if (typeof body.sourceDownloadEnabled !== "boolean") {
@@ -2931,8 +3003,19 @@ export class Phase4App {
                   entry.detectedType,
                 );
             }
-            const visibility =
+            let visibility =
               job.publish_visibility ?? freshProject.visibility;
+            // The work kind may have changed while the job was
+            // queued; never let completion apply a public visibility
+            // the ear-copy policy now bars. Fall back to private
+            // (safe side); the version itself is still created.
+            if (
+              !this.config.derivativePublicAllowed &&
+              visibility === "public" &&
+              isDerivativeWorkKind(freshProject.work_kind)
+            ) {
+              visibility = "private";
+            }
             this.db
               .prepare(
                 `UPDATE projects SET latest_version_id = ?,
@@ -3128,6 +3211,7 @@ export class Phase4App {
     // can rotate); otherwise issue now so the plaintext can be
     // returned once, and store only its hash on the job.
     const targetVisibility = visibility ?? project.visibility;
+    this.assertVisibilityAllowed(project.work_kind, targetVisibility);
     let unlistedToken: string | null = null;
     let unlistedTokenHash: string | null = null;
     if (targetVisibility === "unlisted" && !project.unlisted_token_hash) {
@@ -4633,6 +4717,9 @@ export class Phase4App {
          WHERE p.owner_id = ? AND p.visibility = 'public'
            AND p.moderation_state = 'normal' AND p.deleted_at IS NULL
            AND p.published_at IS NOT NULL
+           ${this.config.derivativePublicAllowed
+             ? ""
+             : "AND p.work_kind NOT IN ('arrangement', 'ear_copy')"}
          ORDER BY p.published_at DESC LIMIT 100`,
       )
       .all(user.id) as unknown as ProjectRow[];

@@ -49,7 +49,9 @@ try {
   async function publishSong(client, title, visibility) {
     const created = await client.post("/api/v1/projects", {
       title,
-      workKind: "ear_copy",
+      // Ear-copy policy (plan D initial stage): public must be
+      // original; ear_copy is unlisted/private only.
+      workKind: visibility === "public" ? "original" : "ear_copy",
     });
     assert.equal(created.status, 201, JSON.stringify(created.json));
     const pid = created.json.project.id;
