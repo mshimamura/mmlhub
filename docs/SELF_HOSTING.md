@@ -19,7 +19,7 @@
 
 | サービス | 役割 | ネットワーク |
 |---|---|---|
-| `app` | HTTPのみ（`MML_ROLE=app`）。コンパイルはDBキューへ投入。Phase 3 `/api/compile` は503 | 127.0.0.1:4173 に公開（既定）。前段にTLSプロキシ |
+| `app` | HTTPのみ（`MML_ROLE=app`）。コンパイルはDBキューへ投入（エディタのプレビューコンパイル `POST /api/compile` も `purpose='preview'` ジョブとしてworkerが実行。レート制限・キュー上限は他ジョブと共通） | 127.0.0.1:4173 に公開（既定）。前段にTLSプロキシ |
 | `worker` | コンパイルキュー実行のみ（`MML_ROLE=worker`、`scripts/worker.ts`）。mucomDotNET同梱 | `network_mode: none`（外部接続不可） |
 | `migrate` / `ops` | 明示マイグレーション・管理CLI（profile: `ops`） | なし |
 | `backup` | 定期バックアップ（profile: `backup`、任意） | なし |

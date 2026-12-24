@@ -196,6 +196,19 @@ expect(r.status === 200 && r.buf.toString("ascii", 0, 4) === "RIFF" && r.buf.len
   "WAV audio (RIFF)", `status=${r.status} bytes=${r.buf.length}`);
 r = await anon.get(`/api/v1/projects/${pid}/versions/1/trace`);
 expect(r.status === 200 && r.json.events.length > 0, "trace events present", `events=${r.json?.events?.length}`);
+// Browser preview compile (editor button): queued preview job, must
+// succeed in the app/worker deployment for logged-in and anon alike.
+r = await user.post("/api/compile", { source: sample });
+expect(r.status === 200 && (r.json.status === "success" || r.json.status === "warning")
+  && r.json.trace?.events?.length > 0,
+  "preview compile (logged-in) via worker", `status=${r.status} ${JSON.stringify(r.json?.diagnostics ?? r.json?.error ?? "")}`);
+const previewWav = r.json.artifacts.find((a) => a.kind === "wav");
+r = await user.get(previewWav.url);
+expect(r.status === 200 && r.buf.toString("ascii", 0, 4) === "RIFF",
+  "preview WAV artifact (RIFF)", `status=${r.status} bytes=${r.buf.length}`);
+r = await anon.post("/api/compile", { source: sample });
+expect(r.status === 200 && (r.json.status === "success" || r.json.status === "warning"),
+  "preview compile (anonymous) via worker", `status=${r.status}`);
 r = await user.post("/api/v1/projects", { title: "Verify Ear Copy", workKind: "ear_copy", visibility: "public" });
 expect(r.status === 403 && r.json.error.code === "derivative_public_restricted",
   "ear-copy public rejected (403)", `status=${r.status}`);

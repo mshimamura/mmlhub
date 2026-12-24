@@ -80,7 +80,7 @@ function count(config, sql, ...params) {
     `INSERT INTO admin_actions (id, admin_user_id, action, target_type, target_id, reason, related_claim_id, created_at)
      VALUES ('act-old', 'admin1', 'delete_project', 'project', 'p-old', 'reason', 'claim-old', ?)`,
   ).run(now);
-  assert.deepEqual(applyMigrations(db), ["0003_phase4_deletion_gc.sql", "0004_phase5_ops.sql"]);
+  assert.deepEqual(applyMigrations(db), ["0003_phase4_deletion_gc.sql", "0004_phase5_ops.sql", "0005_preview_compile_jobs.sql"]);
   assert.equal(
     db.prepare("SELECT COUNT(*) AS n FROM rights_claims WHERE id = 'claim-old'").get().n,
     1,
@@ -647,13 +647,13 @@ await new Promise((r) => server.close(r));
   cliOk(dir3, "backup.ts", ["--out", oldBackup]);
   const verification = JSON.parse(cliOk(dir3, "verify-backup.ts", ["--from", oldBackup, "--json"]));
   assert.equal(verification.ok, true);
-  assert.deepEqual(verification.pendingMigrations, ["0003_phase4_deletion_gc.sql", "0004_phase5_ops.sql"]);
+  assert.deepEqual(verification.pendingMigrations, ["0003_phase4_deletion_gc.sql", "0004_phase5_ops.sql", "0005_preview_compile_jobs.sql"]);
 
   const { dir: dir4 } = tempConfig();
   const restored = JSON.parse(
     cliOk(dir4, "restore-backup.ts", ["--from", oldBackup, "--apply", "--json"]),
   ).result;
-  assert.deepEqual(restored.pendingMigrations, ["0003_phase4_deletion_gc.sql", "0004_phase5_ops.sql"]);
+  assert.deepEqual(restored.pendingMigrations, ["0003_phase4_deletion_gc.sql", "0004_phase5_ops.sql", "0005_preview_compile_jobs.sql"]);
   assert.equal(restored.integrityOk, null, "integrity check deferred until migrated");
   cliOk(dir4, "migrate.ts");
   cliOk(dir4, "check-blobs.ts");

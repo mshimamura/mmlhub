@@ -25,13 +25,14 @@ import {
 {
   const { config } = tempConfig();
   const db = openDatabase(config.dbPath);
-  assert.equal(pendingMigrations(db).length, 4, "pending migrations on empty DB (0001 + 0002 T4/T6 + 0003 T7 + 0004 Phase5)");
+  assert.equal(pendingMigrations(db).length, 5, "pending migrations on empty DB (0001 + 0002 T4/T6 + 0003 T7 + 0004 Phase5 + 0005 preview jobs)");
   assert.throws(() => assertMigrated(db), /unapplied database migrations/);
   assert.deepEqual(applyMigrations(db), [
     "0001_phase4.sql",
     "0002_phase4_compile_admin.sql",
     "0003_phase4_deletion_gc.sql",
     "0004_phase5_ops.sql",
+    "0005_preview_compile_jobs.sql",
   ]);
   assert.deepEqual(applyMigrations(db), [], "migration is idempotent");
   assertMigrated(db);

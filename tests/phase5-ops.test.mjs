@@ -108,7 +108,7 @@ async function closeServer(server) {
        VALUES ('j1', 'p1', 'u1', 'succeeded', ?, 'draft')`,
     ).run(now);
     const applied = applyMigrations(db);
-    assert.deepEqual(applied, ["0004_phase5_ops.sql"]);
+    assert.deepEqual(applied, ["0004_phase5_ops.sql", "0005_preview_compile_jobs.sql"]);
     const kept = db.prepare("SELECT * FROM compile_jobs WHERE id = 'j1'").get();
     assert.equal(kept.purpose, "draft", "existing job preserved by rebuild");
     assert.equal(kept.requested_by, "u1");
@@ -207,10 +207,13 @@ try {
   assert.equal(r.json.role, "app");
   assert.ok("compile" in r.json && "queue" in r.json && "storage" in r.json && "api" in r.json);
 
-  // Phase 3 direct compile is unavailable in the app role.
+  // Editor preview compile is queued as a purpose='preview' job in
+  // the app role (never executed in-process): with no worker it waits
+  // out jobWaitTimeoutMs and answers 202 + job id to poll.
   r = await anon.post("/api/compile", { source: minimal });
-  assert.equal(r.status, 503);
-  assert.equal(r.json.error.code, "compile_unavailable_in_app_role");
+  assert.equal(r.status, 202, JSON.stringify(r.json));
+  const previewJobId = r.json.job.id;
+  assert.ok(previewJobId);
 
   const pid = await makeProject(alice, "Role Song", markedSource);
   r = await alice.post("/api/v1/compile-jobs", { projectId: pid });
@@ -256,6 +259,23 @@ try {
   const publishJob = await waitJob(alice2, publishJobId);
   assert.equal(publishJob.status, "succeeded", JSON.stringify(publishJob.diagnostics));
   assert.equal(publishJob.versionNumber, 1, "publish completed in worker after app timeout");
+
+  // The queued preview job also completed in the worker; polling it
+  // returns the CompileResult shape with trace + artifact URLs.
+  const previewAnon = new Client(base); // server restarted since enqueue
+  for (let i = 0; i < 100; i++) {
+    r = await previewAnon.get(`/api/compile/${previewJobId}`);
+    if (r.status !== 202) break;
+    await sleep(200);
+  }
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.status === "success" || r.json.status === "warning", JSON.stringify(r.json.diagnostics));
+  assert.ok(r.json.trace?.events?.length > 0, "preview trace present");
+  const previewWav = r.json.artifacts.find((a) => a.kind === "wav");
+  assert.ok(previewWav?.url, "preview WAV artifact URL present");
+  const previewWavRes = await fetch(`${base}${previewWav.url}`);
+  assert.equal(previewWavRes.status, 200);
+  assert.equal(Buffer.from(await previewWavRes.arrayBuffer()).subarray(0, 4).toString(), "RIFF");
 
   const anon2 = new Client(base);
   r = await anon2.get("/readyz");

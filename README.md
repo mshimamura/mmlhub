@@ -8,7 +8,7 @@
 成果物/WAVキャッシュ、公開面UI、管理者操作、削除・GC・バックアップ) を、
 Phase 5でDocker Compose app/worker分離、レート制限・キュー上限、
 構造化ログ・ヘルスチェック・メトリクス、バックアップ自動化構成、
-E2E・異常入力テストを実施。2026-12-24に耳コピ方針・案D初期段階（アレンジ／耳コピは限定公開／非公開のみ）を実装 (全テスト15件通過)。
+E2E・異常入力テストを実施。2026-12-24に耳コピ方針・案D初期段階（アレンジ／耳コピは限定公開／非公開のみ）と、ブラウザ内プレビューコンパイルのジョブ化（app/worker分離でもエディタのコンパイルが通る。migration 0005）を実装 (全テスト16件通過)。
 Docker実機での起動は2026-12-22にミニPCで確認済み（Compose build→migrate→up→/readyz ready）。worker外部接続不可・Caddy自動TLS・復元訓練は未確認。ライセンス等の未確定事項は未確定のまま
 (`docs/PHASE4_DECISIONS.md`、`docs/PHASE5_DECISIONS.md` 参照)。
 詳細は `docs/IMPLEMENTATION_STATUS.md`、`docs/PHASE0_VERIFICATION.md`、

@@ -1,8 +1,9 @@
 # 実装状況
 
-最終更新: 2026-12-24 (N1実機確認済み: ミニPCで `scripts/verify-real-machine.sh` 自動チェック全項目OK。build、migrate 0001〜0004、Docker内管理者作成、/readyz ready、worker NetworkMode=noneで外部到達不可、HTTPスモーク全OK (ログイン/招待/登録/投稿/worker経由コンパイル/一般公開/一覧/WAV/トレース/耳コピ一般公開403・限定公開可)、ログにパスワード・ソース本文なし。Caddy公開ドメインTLSとN3ブラウザ確認 (再生・トレース追随・シーク・耳コピUI) は未確認。耳コピ方針・案D初期段階を実装、全テスト15件通過。Phase 5実装 S1〜S8完了)
+最終更新: 2026-12-24 (N1実機確認済み: ミニPCで `scripts/verify-real-machine.sh` 自動チェック全項目OK。build、migrate 0001〜0004、Docker内管理者作成、/readyz ready、worker NetworkMode=noneで外部到達不可、HTTPスモーク全OK (ログイン/招待/登録/投稿/worker経由コンパイル/一般公開/一覧/WAV/トレース/耳コピ一般公開403・限定公開可)、ログにパスワード・ソース本文なし。Caddy公開ドメインTLSとN3ブラウザ確認 (再生・トレース追随・シーク・耳コピUI) は未確認。耳コピ方針・案D初期段階とブラウザ内プレビューコンパイル修正（previewジョブ化、migration 0005）を実装、全テスト16件通過。Phase 5実装 S1〜S8完了)
 
 2026-12-24: 耳コピ投稿ポリシー案D（段階導入、初期は案C相当）を採用・初期実装。アレンジ／耳コピ作品は一般公開不可（限定公開／非公開のみ、サーバー側強制、既存の公開中該当作品は保存データを書き換えず外部表示を停止）。緩和は `MML_DERIVATIVE_PUBLIC_ALLOWED=1`（既定0）。拡大条件・収益モデル・申立て窓口手段・暫定非公開の自動／管理者判断・弁護士/JASRAC確認の要否は未決定（`EARCOPY_POLICY_OPTIONS.md` 採用記録）。tests/earcopy-policy.test.mjs 追加、全テストファイル15件通過 (2026-12-24)。
+2026-12-24: ブラウザ内プレビューコンパイル修正。app/worker分離（Docker）ではエディタの「コンパイル」がPhase 3経路 `POST /api/compile` の503で常に失敗し、UIには「エラー: [object Object]」と表示されていた。プレビューを `purpose='preview'` のDBキュージジョブ化（migration 0005）し、workerが実行、結果・成果物は`GET /api/compile/:jobId`・`/artifacts/:kind` で取得。匿名プレビューは従来どおり可（IPレート制限）、ログイン時はCSRF＋ユーザーレート制限、キュー上限は他ジョブと共通。UIはサーバーのエラーメッセージを表示し、202（ワーカー待ち）はポーリングする。tests/preview-compile.test.mjs 追加、全テストファイル16件通過 (2026-12-24)。
 状態: 未着手 / 実装中 / 完了 / ブロック中
 
 ## Phase 0: リポジトリ・技術検証
