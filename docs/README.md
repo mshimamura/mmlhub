@@ -27,7 +27,7 @@
   `PHASE0_VERIFICATION.md`）。精度申告の条件は04 §7に従う。
 - mucomDotNET（固定リビジョン f040376）はLinuxで実ビルド・実行検証済みで、
   `.muc`→`.mub`、`.mub`→`.vgm`、`.mub`→`.wav` の各経路が動作する
-  （`PHASE0_VERIFICATION.md`）。Phase 0〜5の実装とミニPC実機確認
+  （`PHASE0_VERIFICATION.md`）。Phase 0〜5の実装と実機確認
   （登録・投稿・再生、Compose起動・`/readyz` ready）は完了している
   （`IMPLEMENTATION_STATUS.md`）。
 - 依存ライセンスは作者回答で確定済み: mucomDotNET GPL-3.0、

@@ -13,7 +13,7 @@
 # Browser-only items (trace following, ear-copy UI wording) are
 # printed as a checklist at the end; they cannot be automated here.
 #
-# Usage (from the repository root, e.g. on the real machine / WSL):
+# Usage (from the repository root, e.g. in a local WSL environment):
 #   export MML_VERIFY_ADMIN_PASSWORD='決めたパスワード'   # 8文字以上
 #   bash scripts/verify-real-machine.sh
 # The password is only for this throwaway verify instance; it is

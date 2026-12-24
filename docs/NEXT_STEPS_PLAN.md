@@ -65,9 +65,9 @@
 
 確認済み:
 
-- ミニPC (WSL + Docker Desktop): Compose build→migrate→up→`/readyz` ready
+- ローカル環境 (WSL + Docker Desktop): Compose build→migrate→up→`/readyz` ready
   (worker heartbeat正常) を2026-12-22に確認。
-- ミニPC (非Docker): ブラウザで登録・投稿・再生を2026-12-22に確認。
+- ローカル環境 (非Docker): ブラウザで登録・投稿・再生を2026-12-22に確認。
 - 開発環境 (Dockerなし) で2026-12-24に実施: compose定義の静的検証
   (worker `network_mode: none`・ポートなし・read-only・cap_drop ALL・
   非root・cgroup制限、appは127.0.0.1既定、migrate/ops/backupも
@@ -81,7 +81,7 @@
   通常データを壊さず、build→migrate→管理者作成→up→`/readyz`→worker
   外部接続不可→HTTPスモーク一通り→ログにパスワード/ソース本文が
   出ないこと、まで自動確認し、ブラウザ項目はチェックリストを出力する。
-- **N1実機確認済み (2026-12-24)**: ユーザーがミニPC (WSL) で
+- **N1実機確認済み (2026-12-24)**: ユーザーがローカル環境 (WSL) で
   `scripts/verify-real-machine.sh` を実行し、自動チェック全項目OK。
   build、migrate (0001〜0004適用)、Docker内管理者作成、up、`/readyz`
   ready (worker heartbeat正常)、worker `NetworkMode=none` で外部

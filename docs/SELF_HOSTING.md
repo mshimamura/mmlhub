@@ -9,7 +9,7 @@
 > ビルドして使うこと。ビルド済みイメージを他者へ渡したりレジストリへ push したり
 > しない。詳細は `THIRD_PARTY_NOTICES.md`。
 
-> **検証状態**: Docker実機での起動は2026-12-22にミニPC（WSL＋Docker Desktop、
+> **検証状態**: Docker実機での起動は2026-12-22にローカル環境（WSL＋Docker Desktop、
 > WSL integration有効化後）で確認済み（Compose build→migrate→up→`/readyz`
 > ready、worker heartbeat正常）。worker外部接続不可・Caddy自動TLS・
 > バックアップ復元訓練は未確認。残項目は `docs/NEXT_STEPS_PLAN.md` と

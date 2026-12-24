@@ -6,7 +6,7 @@
 公開（public化）は権利関係が固まってから、という方針を前提とする。
 
 前提（Phase 4完了時点）:
-- 招待制認証・投稿/publish・管理者操作・削除/GC/バックアップCLI実装済み、テスト11件通過、ミニPC実機で登録・投稿・再生確認済み。
+- 招待制認証・投稿/publish・管理者操作・削除/GC/バックアップCLI実装済み、テスト11件通過、実機実機で登録・投稿・再生確認済み。
 - コンパイルは隔離runner（子プロセス分離・タイムアウト・CPU上限・出力上限）まで。
   ネットワーク遮断・非root・メモリ上限は未実装（本番コンテナ責務として明記済み）。
 - パスワードKDFはscrypt暫定（Argon2idは要判断）。
@@ -144,7 +144,7 @@
 | 日付 | 項目 | 内容 | 備考 |
 |---|---|---|---|
 | 2026-12-22 | — | Phase 5設計文書を作成（実装なし） | 推奨案は未承認。ユーザーレビュー待ち |
-| 2026-12-22 | P5-1 | 推奨案(a) Docker Compose app/worker分離を採用し、S1定義を作成（Dockerfileマルチステージ、workerはnetwork none・非root・read-only FS・cgroup制限、共有dataボリューム、/healthz healthcheck） | 制限値は初期値（実測はS2）。Docker実機確認は2026-12-22にミニPCで実施済み（/readyz ready） |
+| 2026-12-22 | P5-1 | 推奨案(a) Docker Compose app/worker分離を採用し、S1定義を作成（Dockerfileマルチステージ、workerはnetwork none・非root・read-only FS・cgroup制限、共有dataボリューム、/healthz healthcheck） | 制限値は初期値（実測はS2）。Docker実機確認は2026-12-22に実機で実施済み（/readyz ready） |
 | 2026-12-22 | P5-2 | 推奨案(a) 取得スクリプト方式継続を採用。mucomDotNETはイメージビルド時に取得し、イメージの公開配布はしない旨をDockerfile・Compose・SELF_HOSTING・UPGRADEに明記 | GPL配布条件・対応ソースは未確定のまま。ADR0018 Blocked維持 |
 | 2026-12-22 | P5-3 | 推奨案(c)＋(a)任意プロファイルを採用。appは127.0.0.1バインド既定、Caddyは任意プロファイル（Caddyfile.example）で提供し、HTTPS必須・Secure Cookie・HSTS・信頼ヘッダ範囲（MML_TRUST_PROXY）をSELF_HOSTINGに明記 | 公開インスタンス運用は別判断のまま |
 | 2026-12-22 | P5-4 | 推奨案(a) timer実行を採用。Compose任意backupサービス（scripts/backup-loop.sh: 作成→検証→世代整理）、systemd timer例、cron例を提供 | 頻度・世代数・保存先・暗号化は未確定のまま（初期値案: 日次・7世代・ローカル別ボリューム、設定可能） |

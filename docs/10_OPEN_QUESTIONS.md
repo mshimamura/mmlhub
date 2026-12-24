@@ -40,7 +40,7 @@
 ## 検証状態
 先行調査は静的照合中心だったが、その後Phase 0でLinux実ビルド・実行と
 `.muc`→`.mub`／`.vgm`／`.wav` の各経路、トレース生成、#voice/#pcm・ADPCMを
-実測し、Phase 1〜5の実装とミニPC実機確認（登録・投稿・再生、Compose起動・
+実測し、Phase 1〜5の実装と実機確認（登録・投稿・再生、Compose起動・
 `/readyz` ready）まで完了している（`PHASE0_VERIFICATION.md`、
 `IMPLEMENTATION_STATUS.md`）。残る未実測は2台目チップ／OPNB ADPCM-A・B、
 #artwork、巨大入力等で、capabilityは未申告のまま。法務・公開配布に関する
