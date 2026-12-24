@@ -240,13 +240,44 @@ async function compile() {
     for (const f of attachedFiles()) {
       files.push({ path: f.name, contentBase64: await fileToBase64(f) });
     }
-    const res = await fetch("/api/compile", {
+    // Logged-in preview compile requires the CSRF token (double-submit
+    // cookie, same as site.js); anonymous preview sends none.
+    const headers = { "content-type": "application/json" };
+    const csrf = document.cookie.match(/(?:^|;\s*)mml_csrf=([^;]*)/);
+    if (csrf) headers["x-csrf-token"] = decodeURIComponent(csrf[1]);
+    let res = await fetch("/api/compile", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers,
       body: JSON.stringify({ source, files }),
     });
-    const result = await res.json();
-    if (!res.ok) throw new Error(result.error ?? `HTTP ${res.status}`);
+    let result = await res.json().catch(() => null);
+    // 202: the preview job is still queued/running in the worker
+    // (app/worker deployment). Poll until it finishes instead of
+    // reporting failure.
+    if (res.status === 202 && result?.job?.id) {
+      const jobId = result.job.id;
+      const deadline = Date.now() + 180_000;
+      while (Date.now() < deadline) {
+        $("compile-status").textContent = "コンパイル中…（ワーカー待ち）";
+        await new Promise((r) => setTimeout(r, 1000));
+        res = await fetch(`/api/compile/${encodeURIComponent(jobId)}`);
+        result = await res.json().catch(() => null);
+        if (res.status !== 202) break;
+      }
+      if (res.status === 202) {
+        throw new Error("コンパイルが時間内に終わりませんでした。ワーカーが動いているか確認して、もう一度試してください");
+      }
+    }
+    if (!res.ok) {
+      // Server errors are { error: { code, message } } (Phase 4) or
+      // { error: "message" } (Phase 3); show the readable message,
+      // never "[object Object]".
+      const message =
+        result?.error?.message ??
+        (typeof result?.error === "string" ? result.error : null) ??
+        `HTTP ${res.status}`;
+      throw new Error(message);
+    }
     state.result = result;
     state.compiledSource = source;
     state.activeKey = "";

@@ -2708,6 +2708,10 @@ export class Phase4App {
       await this.executeWavJob(job);
       return;
     }
+    if (job.purpose === "preview") {
+      await this.executePreviewJob(job);
+      return;
+    }
     if (!job.draft_project_id || !job.source_blob_ref) return;
     const project = this.getProjectRow(job.draft_project_id);
     if (!project || project.deleted_at) {
@@ -3118,6 +3122,471 @@ export class Phase4App {
       throw notFound("compile job not found");
     }
     this.sendJson(res, 200, { job: this.serializeJob(job) });
+  }
+
+
+  /* ------------- browser preview compile (editor button) ------------- */
+
+  /**
+   * POST /api/compile with Phase 4 mounted: the editor preview compile
+   * is enqueued as a purpose='preview' job so it works in the app
+   * role too (the adapter never runs in the HTTP process). Anonymous
+   * previews stay allowed (the Phase 3 policy) and consume the per-IP
+   * compile budget; a logged-in preview additionally requires the
+   * CSRF token and consumes the per-user budget. The queue cap is the
+   * same as for draft/publish/WAV jobs. Waits for the job like
+   * publish does; on wait timeout answers 202 + job id to poll via
+   * GET /api/compile/:jobId.
+   */
+  async handlePreviewCompile(
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> {
+    if (this.config.role === "worker") {
+      throw new ApiError(
+        503,
+        "worker_role_no_http",
+        "this process runs in the worker role and serves no HTTP API",
+      );
+    }
+    const viewer = this.authenticate(req);
+    if (viewer) this.requireCsrf(req, viewer);
+    const maxBody =
+      Math.ceil(
+        (this.config.sourceMaxBytes + this.config.attachmentsTotalMaxBytes) *
+          1.4,
+      ) +
+      64 * 1024;
+    const body = asObject(await this.readJson(req, maxBody));
+    for (const key of Object.keys(body)) {
+      if (key !== "source" && key !== "files") {
+        throw badRequest("unknown_field", `field is not accepted: ${key}`);
+      }
+    }
+    if (typeof body.source !== "string") {
+      throw badRequest("invalid_source", "source (string) is required");
+    }
+    const sourceBytes = Buffer.from(body.source, "utf8");
+    if (sourceBytes.length > this.config.sourceMaxBytes) {
+      throw new ApiError(
+        413,
+        "source_too_large",
+        `source exceeds ${this.config.sourceMaxBytes} bytes`,
+      );
+    }
+    const rawFiles = body.files === undefined ? [] : body.files;
+    if (!Array.isArray(rawFiles)) {
+      throw badRequest("invalid_files", "files must be an array");
+    }
+    if (rawFiles.length > this.config.attachmentsMaxFiles) {
+      throw new ApiError(
+        413,
+        "too_many_files",
+        `at most ${this.config.attachmentsMaxFiles} attachment files`,
+      );
+    }
+    const seenPaths = new Set<string>();
+    const attachments: Array<{ path: string; data: Buffer }> = [];
+    let attachmentsTotal = 0;
+    for (const [i, entry] of rawFiles.entries()) {
+      const file = asObject(entry);
+      const path = normalizeAttachmentPath(
+        file.path,
+        this.config.attachmentPathMaxDepth,
+      );
+      if (seenPaths.has(path)) {
+        throw badRequest("duplicate_path", `duplicate attachment path: ${path}`);
+      }
+      seenPaths.add(path);
+      const data = decodeBase64(file.contentBase64, `files[${i}].contentBase64`);
+      attachmentsTotal += data.length;
+      if (attachmentsTotal > this.config.attachmentsTotalMaxBytes) {
+        throw new ApiError(
+          413,
+          "attachments_too_large",
+          `attachments exceed ${this.config.attachmentsTotalMaxBytes} bytes in total`,
+        );
+      }
+      attachments.push({ path, data });
+    }
+    // Store the immutable input snapshot as blobs (same model as draft
+    // compile jobs). If the enqueue below is rejected by the queue cap
+    // or rate limit, the blobs are unreferenced and blob GC reclaims
+    // them after the grace period.
+    const sourceBlob = this.blobs.put(sourceBytes);
+    const manifest: DependencyEntry[] = attachments.map((f) => {
+      const blob = this.blobs.put(f.data);
+      return {
+        path: f.path,
+        contentHash: blob.hash,
+        sizeBytes: f.data.length,
+        detectedType: detectType(f.data),
+      };
+    });
+    const options: CompileOptions = { ...DEFAULT_COMPILE_OPTIONS };
+    const id = newId();
+    const now = nowIso();
+    transaction(this.db, () => {
+      // Same S3 limits as every other compile job, inside the enqueue
+      // transaction: queue cap first, then rate tokens.
+      this.assertQueueCapacity();
+      this.consumeCompileRateLimitTx(
+        viewer?.user.id ?? null,
+        this.clientIp(req),
+      );
+      this.db
+        .prepare(
+          `INSERT INTO compile_jobs (id, draft_project_id, project_version_id,
+             requested_by, status, dependency_manifest_hash, options_hash,
+             queued_at, purpose, format_id, source_blob_ref, source_encoding,
+             dependency_manifest, options_json, requested_ip)
+           VALUES (?, NULL, NULL, ?, 'queued', ?, ?, ?, 'preview', ?, ?, 'utf-8',
+             ?, ?, ?)`,
+        )
+        .run(
+          id,
+          viewer?.user.id ?? null,
+          dependencyManifestHash(manifest),
+          compileOptionsHash(options),
+          now,
+          SUPPORTED_FORMAT_ID,
+          sourceBlob.hash,
+          JSON.stringify(manifest),
+          JSON.stringify(options),
+          this.clientIp(req),
+        );
+    });
+    this.logEvent("info", "job_enqueued", { jobId: id, purpose: "preview" });
+    if (this.config.role !== "app") this.kickWorker();
+    try {
+      const finished = await this.waitForJob(id);
+      this.sendJson(res, 200, this.previewResult(finished));
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "compile_job_timeout") {
+        // Still queued/running in the worker: the editor polls
+        // GET /api/compile/:jobId instead of treating this as failure.
+        this.sendJson(res, 202, {
+          job: { id, status: this.getJobRow(id)?.status ?? "queued" },
+        });
+        return;
+      }
+      throw err;
+    }
+  }
+
+  /** Preview job lookup with the result/artifact access rule: a
+   *  logged-in requester's preview is visible only to them (or an
+   *  admin); an anonymous preview is a capability URL — knowing the
+   *  unguessable job id is the credential, like an unlisted token. */
+  private previewJobForRequest(req: IncomingMessage, jobId: string): JobRow {
+    if (this.config.role === "worker") {
+      throw new ApiError(
+        503,
+        "worker_role_no_http",
+        "this process runs in the worker role and serves no HTTP API",
+      );
+    }
+    const job = this.getJobRow(jobId);
+    if (!job || job.purpose !== "preview") {
+      throw notFound("preview compile job not found");
+    }
+    if (job.requested_by !== null) {
+      const viewer = this.authenticate(req);
+      if (
+        !viewer ||
+        (viewer.user.id !== job.requested_by && viewer.user.role !== "admin")
+      ) {
+        throw notFound("preview compile job not found");
+      }
+    }
+    return job;
+  }
+
+  /** GET /api/compile/:jobId — poll a preview job that outlived the
+   *  POST wait. 202 while queued/running, else the CompileResult
+   *  shape the editor consumes. */
+  handlePreviewCompileResult(
+    req: IncomingMessage,
+    res: ServerResponse,
+    jobId: string,
+  ): void {
+    const job = this.previewJobForRequest(req, jobId);
+    if (job.status === "queued" || job.status === "running") {
+      this.sendJson(res, 202, { job: { id: job.id, status: job.status } });
+      return;
+    }
+    this.sendJson(res, 200, this.previewResult(job));
+  }
+
+  /** GET /api/compile/:jobId/artifacts/:kind — preview artifact
+   *  download/playback (WAV is streamed with Range support). */
+  handlePreviewArtifact(
+    req: IncomingMessage,
+    res: ServerResponse,
+    jobId: string,
+    kind: string,
+  ): void {
+    const job = this.previewJobForRequest(req, jobId);
+    const artifact = this.db
+      .prepare(
+        `SELECT kind, media_type, filename, blob_ref FROM artifacts
+         WHERE compile_job_id = ? AND kind = ?`,
+      )
+      .get(job.id, kind) as unknown as
+      | { kind: string; media_type: string | null; filename: string | null; blob_ref: string }
+      | undefined;
+    if (!artifact) throw notFound("preview artifact not found");
+    this.sendBlobFile(
+      req,
+      res,
+      artifact.blob_ref,
+      artifact.media_type ?? "application/octet-stream",
+      kind === "wav" ? "inline" : "attachment",
+      this.safeDownloadName(artifact.filename ?? "", `main.${kind}`),
+    );
+  }
+
+  /** CompileResult-shaped view of a finished preview job, matching
+   *  what the Phase 3 editor consumed from the direct compile. A
+   *  compile error is a result (status "error" + diagnostics), not an
+   *  HTTP error, so the editor can show the diagnostics. */
+  private previewResult(job: JobRow): Record<string, unknown> {
+    const diagnostics = (
+      job.diagnostics ? JSON.parse(job.diagnostics) : []
+    ) as Diagnostic[];
+    const artifacts = this.db
+      .prepare(
+        `SELECT kind, media_type, filename, size_bytes, blob_ref
+         FROM artifacts WHERE compile_job_id = ? ORDER BY kind`,
+      )
+      .all(job.id) as unknown as Array<Record<string, unknown>>;
+    let trace: unknown = null;
+    const traceRow = artifacts.find((a) => a.kind === "trace");
+    if (traceRow) {
+      try {
+        const parsed = JSON.parse(
+          this.blobs.get(String(traceRow.blob_ref)).toString("utf8"),
+        ) as { sourceHash?: unknown };
+        // Hash guard (04 §6): never hand out a trace for another source.
+        if (parsed.sourceHash === job.source_hash) trace = parsed;
+      } catch {
+        trace = null;
+      }
+    }
+    const status =
+      job.status === "succeeded"
+        ? diagnostics.some((d) => d.severity === "warning")
+          ? "warning"
+          : "success"
+        : "error";
+    return {
+      jobId: job.id,
+      jobStatus: job.status,
+      status,
+      diagnostics,
+      artifacts: artifacts.map((a) => ({
+        kind: a.kind,
+        mediaType: a.media_type,
+        filename: a.filename,
+        sizeBytes: a.size_bytes,
+        url: `/api/compile/${job.id}/artifacts/${a.kind}`,
+      })),
+      trace,
+      sourceHash: job.source_hash,
+      backend: {
+        id: job.backend_id ?? this.adapter.id,
+        version: job.backend_version ?? this.adapter.version,
+      },
+    };
+  }
+
+  /** Execute a purpose='preview' job (worker/all): compile the input
+   *  snapshot to MUB + trace + WAV, with VGM best-effort like draft
+   *  compile (a broken VGM must not fail an otherwise playable
+   *  preview). Artifacts are stored as blobs so the app process can
+   *  serve them after the worker finishes. */
+  private async executePreviewJob(job: JobRow): Promise<void> {
+    if (!job.source_blob_ref) {
+      this.finishJob(job.id, "failed", "invalid-input", [
+        {
+          severity: "error",
+          code: "invalid-input",
+          message: "preview job has no source snapshot",
+          sourceLocation: null,
+        },
+      ]);
+      return;
+    }
+    const manifest = JSON.parse(
+      job.dependency_manifest ?? "[]",
+    ) as DependencyEntry[];
+    const options = JSON.parse(
+      job.options_json ?? JSON.stringify(DEFAULT_COMPILE_OPTIONS),
+    ) as CompileOptions;
+    const encoding = job.source_encoding ?? "utf-8";
+    let source: string;
+    try {
+      source = this.decodeSource(this.blobs.get(job.source_blob_ref), encoding);
+    } catch {
+      this.finishJob(job.id, "failed", "invalid-input", [
+        {
+          severity: "error",
+          code: "invalid-input",
+          message: `source is not valid ${encoding}`,
+          sourceLocation: null,
+        },
+      ]);
+      return;
+    }
+    const sourceHash = sha256Hex(source);
+    const main = await this.runAdapterCompile(
+      this.compileInputFor(
+        job.format_id ?? SUPPORTED_FORMAT_ID,
+        source,
+        encoding,
+        manifest,
+        options,
+        ["mub", "trace", "wav"],
+      ),
+    );
+    const diagnostics: Diagnostic[] = [...main.diagnostics];
+    try {
+      if (main.status === "error" || main.sourceHash !== sourceHash) {
+        const firstError = diagnostics.find((d) => d.severity === "error");
+        this.finishJob(
+          job.id,
+          "failed",
+          firstError?.code ?? "compile-error",
+          diagnostics.length > 0
+            ? diagnostics
+            : [
+                {
+                  severity: "error",
+                  code: "compile-error",
+                  message: "compilation failed",
+                  sourceLocation: null,
+                },
+              ],
+          { sourceHash },
+        );
+        return;
+      }
+      const stored: Array<{
+        kind: ArtifactKind;
+        data: Buffer;
+        mediaType: string;
+        filename: string;
+      }> = [];
+      for (const kind of ["mub", "trace", "wav"] as const) {
+        const artifact = await this.readArtifact(main, kind);
+        if (!artifact) {
+          this.finishJob(
+            job.id,
+            "failed",
+            "compile-error",
+            [
+              ...diagnostics,
+              {
+                severity: "error",
+                code: "compile-error",
+                message: `compilation produced no valid ${kind} artifact`,
+                sourceLocation: null,
+              },
+            ],
+            { sourceHash },
+          );
+          return;
+        }
+        stored.push({ kind, ...artifact });
+      }
+      if (!main.trace) {
+        this.finishJob(job.id, "failed", "compile-error", diagnostics, {
+          sourceHash,
+        });
+        return;
+      }
+      // Best-effort VGM, same policy as draft compile.
+      const vgmResult = await this.runAdapterCompile(
+        this.compileInputFor(
+          job.format_id ?? SUPPORTED_FORMAT_ID,
+          source,
+          encoding,
+          manifest,
+          options,
+          ["vgm"],
+        ),
+      );
+      try {
+        const vgm =
+          vgmResult.status !== "error"
+            ? await this.readArtifact(vgmResult, "vgm")
+            : null;
+        if (vgm) {
+          stored.push({ kind: "vgm", ...vgm });
+        } else {
+          diagnostics.push({
+            severity: "warning",
+            code: "artifact-unavailable",
+            message:
+              "VGM artifact could not be generated for this song " +
+              "(known mucomDotNET limitation, e.g. a single ADPCM sample); " +
+              "the preview itself is unaffected",
+            sourceLocation: null,
+          });
+        }
+      } finally {
+        await this.cleanupArtifacts(vgmResult);
+      }
+      const manifestHash =
+        job.dependency_manifest_hash ?? dependencyManifestHash(manifest);
+      transaction(this.db, () => {
+        for (const artifact of stored) {
+          const blob = this.blobs.put(artifact.data);
+          this.db
+            .prepare(
+              `INSERT INTO artifacts (id, compile_job_id, kind, media_type,
+                 filename, blob_ref, size_bytes, metadata)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              newId(),
+              job.id,
+              artifact.kind,
+              artifact.mediaType,
+              artifact.filename,
+              blob.hash,
+              artifact.data.length,
+              JSON.stringify({
+                sourceHash,
+                backendId: main.backend.id,
+                backendVersion: main.backend.version,
+                dependencyManifestHash: manifestHash,
+                optionsHash: compileOptionsHash(options),
+              }),
+            );
+          if (artifact.kind === "trace") {
+            this.db
+              .prepare(
+                `INSERT INTO trace_documents (id, compile_job_id, source_hash,
+                   sample_rate, duration_samples, events_blob_ref, precision)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+              )
+              .run(
+                newId(),
+                job.id,
+                main.trace!.sourceHash,
+                main.trace!.sampleRate,
+                main.trace!.durationSamples,
+                blob.hash,
+                main.trace!.precision,
+              );
+          }
+        }
+        this.finishJob(job.id, "succeeded", null, diagnostics, { sourceHash });
+      });
+    } finally {
+      await this.cleanupArtifacts(main);
+    }
   }
 
   private handleBackends(res: ServerResponse): void {

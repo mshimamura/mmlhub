@@ -16,9 +16,11 @@
  *
  * Phase 5 roles (MML_ROLE): "all" (default) is the Phase 3+4
  * behaviour; "app" serves HTTP only — compile/publish/WAV work is
- * enqueued for a worker and POST /api/compile answers 503; "worker"
- * serves no HTTP (see scripts/worker.ts; running this file with
- * MML_ROLE=worker also starts the worker instead of listening).
+ * enqueued for a worker, including the editor preview compile
+ * (POST /api/compile becomes a purpose='preview' job when Phase 4 is
+ * mounted, so preview works in the app/worker deployment too);
+ * "worker" serves no HTTP (see scripts/worker.ts; running this file
+ * with MML_ROLE=worker also starts the worker instead of listening).
  *
  * Routes:
  *   GET  /healthz                liveness
@@ -32,10 +34,16 @@
  *   POST /api/compile            { source, files?: [{path, contentBase64}] }
  *                                -> CompileResult JSON with artifact
  *                                URLs added. Attached files are the
- *                                #voice/#pcm/#@pcm append files; path
- *                                validation and size limits are the
- *                                adapter's job (docs/03 §4, 06 §3).
- *   GET  /api/artifacts/:job/:f  compiled artifact download
+ *                                #voice/#pcm/#@pcm append files. With
+ *                                Phase 4 mounted this is a queued
+ *                                preview job (rate limit + queue cap
+ *                                apply; 202 + job id when the wait
+ *                                times out); Phase 3-only mode compiles
+ *                                directly in this process.
+ *   GET  /api/compile/:jobId     poll a queued preview job (Phase 4)
+ *   GET  /api/compile/:jobId/artifacts/:kind
+ *                                preview artifact download (Phase 4)
+ *   GET  /api/artifacts/:job/:f  compiled artifact download (Phase 3)
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile, stat } from "node:fs/promises";
@@ -262,26 +270,26 @@ export function createAppServer(options: AppServerOptions = {}) {
       }
 
       if (req.method === "POST" && path === "/api/compile") {
-        if (role !== "all") {
-          // The Phase 3 editor compile executes the adapter in this
-          // process, which the app/worker roles must not do. The
-          // supported path is /api/v1 compile jobs + a worker.
-          sendJson(res, 503, {
-            error: {
-              code: "compile_unavailable_in_app_role",
-              message:
-                `POST /api/compile is unavailable in the ${role} role; ` +
-                "use /api/v1 compile jobs executed by a worker",
-            },
-          });
+        if (phase4) {
+          // Editor preview compile goes through the DB queue as a
+          // purpose='preview' job, so it works in the app role (the
+          // adapter never runs in this process) under the same rate
+          // limit / queue cap as draft compile jobs.
+          await phase4.handlePreviewCompile(req, res);
           return;
         }
-        if (phase4) {
-          // Unauthenticated editor compile still consumes the IP
-          // compile budget when Phase 4 (and its limits) is mounted.
-          phase4.assertDirectCompileAllowed(null, phase4.clientIp(req));
-        }
         await handleCompile(req, res);
+        return;
+      }
+      const previewMatch = path.match(
+        /^\/api\/compile\/([^/]+)(?:\/artifacts\/([^/]+))?$/,
+      );
+      if (req.method === "GET" && previewMatch && phase4) {
+        if (previewMatch[2]) {
+          phase4.handlePreviewArtifact(req, res, previewMatch[1], previewMatch[2]);
+        } else {
+          phase4.handlePreviewCompileResult(req, res, previewMatch[1]);
+        }
         return;
       }
       if (req.method === "GET" && path === "/api/capabilities") {
