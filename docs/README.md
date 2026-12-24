@@ -14,7 +14,8 @@
 8. `07_LICENSE_AND_CONTENT_POLICY.md` — ソフトウェア／投稿作品のライセンス
 9. `08_TEST_AND_ACCEPTANCE.md` — テスト計画・受け入れ条件
 10. `09_ROADMAP.md` — 実装順序
-11. `AGENT_INSTRUCTIONS.md` — Museへの実行指示
+11. `NEXT_STEPS_PLAN.md` — 次の改善計画
+12. `AGENT_INSTRUCTIONS.md` — Museへの実行指示
 
 ## 現時点の重要な前提
 

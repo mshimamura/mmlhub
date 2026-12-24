@@ -23,11 +23,11 @@
 | TraceEvent形式 | 完了 | packages/trace (スケルトン) |
 | 最小テストコーパス | 実装中 | 自作11件 (テンポ変更・ループ+テンポ・#voice・ADPCM追加、添付フィクスチャは gen-attachments.mjs で合成) + datumフィクスチャ。巨大入力は未追加 |
 
-Phase 0 Exit criteria (採用可能なコンパイル・再生経路とライセンス方針の確定) は
-**充足**: コンパイル経路 (mucomDotNET GPL-3.0 + musicDriverInterface MIT) と
-再生経路 (VGM / MDSound GPL-3.0) のライセンスが作者回答で確定した
-(2026-12-22、https://github.com/kuma4649/mucomDotNET/issues/21 )。
-残る注意点は、MDSoundバイナリを配布物へ同梱する場合の対応ソース提供方法の確認のみ。
+Phase 0の技術検証は完了。ライセンス方針・公開配布の判断は**未完了**。
+依存ライセンスの確認（mucomDotNET GPL-3.0、musicDriverInterface MITとの作者回答、
+MDSound GPL-3.0）はできているが、MDSound等の配布時に必要な対応ソース提供方法、
+プロジェクト自身のライセンス、投稿規約・申立て対応が未確定。公開配布・公開インスタンス
+開始前に解消する（`docs/RIGHTS_STATUS_REVIEW.md`参照）。
 
 ## Phase 1以降
 
