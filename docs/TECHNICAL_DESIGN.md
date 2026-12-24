@@ -17,9 +17,13 @@
 - 成果物 `ArtifactDescriptor` に `durationSamples/sampleRate` を持たせ、
   WAV 55467Hz のような形式別レートを明記できるようにした。
 
-MUCOM88 adapter の capability 初期申告 (実測済みのみ true):
-compile=true、exportKinds=["mub","vgm"]、renderAudio=false (MDSound未確認)、
+MUCOM88 adapter の capability 初期申告 (実測済みのみ true、当時):
+compile=true、exportKinds=["mub","vgm"]、renderAudio=false (当時MDSound未確認)、
 trace.precision="none" (生成実装が入るまで。素データ取得可は申告に含めない)。
+その後、作者回答でMDSound.dll=GPL-3.0／musicDriverInterface.dll=MITが確定し
+(kuma4649/mucomDotNET Issue #21)、renderAudio=true、traceは04 §7条件判定で
+source-accurate申告、eventKindsにadpcm追加まで進んでいる
+(ADR-0002/0007、`IMPLEMENTATION_STATUS.md`)。
 
 ## 2. Compile Job Lifecycle
 

@@ -22,9 +22,20 @@
 - これは単一形式のMMLプレイヤーではなく、複数形式を扱う投稿・共有サイトである。
 - 初期実装ではMUCOM88 `.muc` を優先する。
 - `.muc` と `.gwi` は別言語・別コンパイラ経路として扱う。拡張子だけで互換とみなさない。
-- MUCOM88のソース位置付き演奏トレースは既存mucomDotNETにそのまま存在しない。コンパイラ改造等が必要。
-- 先行調査はソースコード等の静的照合が中心で、実ビルド／実行による動作検証は未実施。実装初期に必ず検証する。
-- MDSoundのライセンス、依存バイナリの再配布条件、mucomDotNETのLinux実動作などは未確認。未確認の依存を本番に組み込まない。
+- MUCOM88のソース位置付き演奏トレースは、mucomDotNETのライブラリAPIが返す
+  `MmlDatum.linePos` から生成できることを実測済み（コンパイラ改造不要。
+  `PHASE0_VERIFICATION.md`）。精度申告の条件は04 §7に従う。
+- mucomDotNET（固定リビジョン f040376）はLinuxで実ビルド・実行検証済みで、
+  `.muc`→`.mub`、`.mub`→`.vgm`、`.mub`→`.wav` の各経路が動作する
+  （`PHASE0_VERIFICATION.md`）。Phase 0〜5の実装とミニPC実機確認
+  （登録・投稿・再生、Compose起動・`/readyz` ready）は完了している
+  （`IMPLEMENTATION_STATUS.md`）。
+- 依存ライセンスは作者回答で確定済み: mucomDotNET GPL-3.0、
+  musicDriverInterface.dll MIT、MDSound.dll GPL-3.0
+  （kuma4649/mucomDotNET Issue #21、2026-12-22回答）。ただしGPL依存の
+  バイナリ／コンテナ配布時の対応ソース提供方法、本プロジェクト自身の
+  ライセンス、投稿ポリシー・申立て窓口等は未確定であり、未確定のまま
+  扱う（`RIGHTS_STATUS_REVIEW.md`）。未確認の依存を新たに本番へ組み込まない。
 - 仕様にない大規模な機能を勝手に追加しない。迷ったら小さく実装し、決定事項と未決事項を記録する。
 
 ## 推奨リポジトリ構成

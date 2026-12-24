@@ -6,7 +6,7 @@
 Task 0.1実測 (docs/PHASE0_VERIFICATION.md): mucomDotNET f040376 はLinuxで
 .muc→.mub / .mub→.vgm / .mub→.wav が動作し、ライブラリAPIから
 ソース位置付きイベントが取得できる。GPL-3.0。
-一方 musicDriverInterface.dll / MDSound.dll はバイナリのみでライセンス未確認。
+musicDriverInterface.dll / MDSound.dll はバイナリのみで、当初はライセンス未確認だった（後に作者回答でMIT／GPL-3.0と確定。kuma4649/mucomDotNET Issue #21）。
 mucom88-js (CC BY-NC-SA 4.0) は全体への継承・非商用制約のため標準採用しない。
 
 ## 決定

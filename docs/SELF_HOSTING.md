@@ -9,8 +9,10 @@
 > ビルドして使うこと。ビルド済みイメージを他者へ渡したりレジストリへ push したり
 > しない。詳細は `THIRD_PARTY_NOTICES.md`。
 
-> **検証状態**: この文書の Compose 構成は定義の静的検証までで、Docker 実機での
-> 起動確認は未実施（2026-12-22 時点）。実機確認が必要な項目は
+> **検証状態**: Docker実機での起動は2026-12-22にミニPC（WSL＋Docker Desktop、
+> WSL integration有効化後）で確認済み（Compose build→migrate→up→`/readyz`
+> ready、worker heartbeat正常）。worker外部接続不可・Caddy自動TLS・
+> バックアップ復元訓練は未確認。残項目は `docs/NEXT_STEPS_PLAN.md` と
 > `docs/IMPLEMENTATION_STATUS.md` の Phase 5 行を参照。
 
 ## 構成概要

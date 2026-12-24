@@ -83,7 +83,12 @@ Browser
 4. 依存DLLのライセンス・再配布条件を調べる。
 5. ソース位置付きトレースを生成するためのコンパイラ改造範囲を見積もる。
 
-**実行検証前に本番アーキテクチャを確定しない。** 先行調査は静的照合であり、Linux上の実動作は未確認。
+**実行検証前に本番アーキテクチャを確定しない**という前提で検証した結果、
+Linux上の実動作（`.muc`→`.mub`／`.vgm`／`.wav`）はPhase 0で確認済みであり、
+現行構成はその実測に基づく（`PHASE0_VERIFICATION.md`）。依存ライセンスは
+作者回答で確定済み（musicDriverInterface.dll MIT、MDSound.dll GPL-3.0。
+kuma4649/mucomDotNET Issue #21）だが、GPL依存の配布時対応は未確定
+（`RIGHTS_STATUS_REVIEW.md`）。
 
 ## 5. ブラウザ再生方式
 

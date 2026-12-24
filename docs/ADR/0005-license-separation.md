@@ -5,7 +5,7 @@
 ## 文脈
 投稿作品の著作権は投稿者に残し、サービスへ移転させない。
 依存にはGPL-3.0 (mucomDotNET)、CC BY-NC-SA (mucom88-js、未採用)、
-ライセンス未確認バイナリ (musicDriverInterface/MDSound) が混在する。
+当初ライセンス未確認だったバイナリ (musicDriverInterface/MDSound) が混在していた（後に作者回答でMIT／GPL-3.0と確定。kuma4649/mucomDotNET Issue #21）。
 
 ## 決定
 - 作品ライセンスは投稿者が選択し、既定は all-rights-reserved。
@@ -15,4 +15,4 @@
 - セルフホスト可能 (Docker Compose目標) を維持し、特定クラウドに依存しない。
 
 ## 結果
-未確認DLLが解消するまで、配布物にmucomDotNET一式を含める形態は取れない。
+DLLのライセンスは確定したが、GPL依存（mucomDotNET／MDSound）のバイナリ・コンテナ配布時の対応ソース提供方法が未確定のため、配布物にmucomDotNET一式を含める形態はまだ取れない（`RIGHTS_STATUS_REVIEW.md`）。

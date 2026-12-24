@@ -3,13 +3,16 @@
 この文書にある項目は、Museが推測で決定してはならない。調査結果と選択肢を提示し、決定を記録する。
 
 ## 技術
-- mucomDotNETの現行対象リビジョンとLinuxでのビルド可否
-- MUB／VGM／WAVの各出力経路の実動作
+- （解決済み）mucomDotNETの対象リビジョン（f040376）とLinuxでのビルド・実行、
+  MUB／VGM／WAVの各出力経路の実動作は実測済み（`PHASE0_VERIFICATION.md`）。
+  依存ライセンスも作者回答で確定（musicDriverInterface.dll MIT、
+  MDSound.dll GPL-3.0。kuma4649/mucomDotNET Issue #21）
 - MDSoundのGPL-3.0配布時の対応ソース提供方法、移植元ごとの通知・条件
 - musicDriverInterface.dllのMIT作者回答の原文保存・配布物への著作権表示
 - 本プロジェクト自身のコードライセンスと権利者・貢献者確認
-- mucomDotNETコンパイラのソース位置情報をイベントへ伝播させる改造範囲
-- トレースの正確なサンプル時刻変換方法
+- （解決済み）ソース位置情報は `MmlDatum.linePos` から取得でき、コンパイラ改造は
+  不要。トレースのサンプル時刻はDriver tick記録で変換し、精度は04 §7の条件で
+  判定する（`PHASE0_VERIFICATION.md`、ADR-0007）
 - ブラウザVGM再生に採用するエミュレータとYM2608全機能の対応度
 - PMD／GWIの将来バックエンド候補とライセンス
 
@@ -35,4 +38,11 @@
 - 第三者楽曲・添付素材の投稿条件、権利侵害申立て窓口と異議手続き
 
 ## 検証状態
-先行調査は静的照合中心であり、ビルド・実行による実測比較は未実施。技術的な結論は実行テスト後に更新すること。
+先行調査は静的照合中心だったが、その後Phase 0でLinux実ビルド・実行と
+`.muc`→`.mub`／`.vgm`／`.wav` の各経路、トレース生成、#voice/#pcm・ADPCMを
+実測し、Phase 1〜5の実装とミニPC実機確認（登録・投稿・再生、Compose起動・
+`/readyz` ready）まで完了している（`PHASE0_VERIFICATION.md`、
+`IMPLEMENTATION_STATUS.md`）。残る未実測は2台目チップ／OPNB ADPCM-A・B、
+#artwork、巨大入力等で、capabilityは未申告のまま。法務・公開配布に関する
+未決事項は上記のとおり未確定であり、解決済みとして扱わない
+（`RIGHTS_STATUS_REVIEW.md`）。

@@ -9,7 +9,7 @@
 Phase 5でDocker Compose app/worker分離、レート制限・キュー上限、
 構造化ログ・ヘルスチェック・メトリクス、バックアップ自動化構成、
 E2E・異常入力テストを実施 (全テスト14件通過)。
-Docker実機での起動確認は未実施。ライセンス等の未確定事項は未確定のまま
+Docker実機での起動は2026-12-22にミニPCで確認済み（Compose build→migrate→up→/readyz ready）。worker外部接続不可・Caddy自動TLS・復元訓練は未確認。ライセンス等の未確定事項は未確定のまま
 (`docs/PHASE4_DECISIONS.md`、`docs/PHASE5_DECISIONS.md` 参照)。
 詳細は `docs/IMPLEMENTATION_STATUS.md`、`docs/PHASE0_VERIFICATION.md`、
 `docs/PHASE4_T1_T3_NOTES.md`、`docs/PHASE4_T4_T6_NOTES.md`、
