@@ -74,7 +74,18 @@ ADPCMイベントも実測済みで申告する (#voice/#pcm/#@pcm、Kパート�
 - 日本語を含む行での列位置（Shift_JIS変換後）は未検証。
 - net6.0ターゲットのまま（SDK 8 + `DOTNET_ROLL_FORWARD=LatestMajor` で実行）。
   net8.0リターゲットは未検証。
-- 2台目チップ/OPNB ADPCM-A・B、#artwork、巨大PCMは未実測。
+- 2台目チップ/OPNB ADPCM-A・B（`#pcm_2nd`以降、V/k/vパート）は未実測・
+  capability未申告。入力検出で `unsupported-feature` 警告を出し、
+  トレース精度は `approximate` に下げる（2026-12-25、
+  `tests/unsupported-features.test.mjs`）。
+- `#artwork` は表示未対応。添付ファイルの解決のみ行い（欠落は
+  missing-dependencyエラー）、表示・成果物へは反映されない。
+  使用時は `unsupported-feature` 警告を出す。
+- ADPCMのピッチ変更・リバース等のオプション、OPMパートは未実測。
+- 巨大PCMは未実測。添付合計上限（既定16MiB）超過は異常入力テストで
+  実測済みで、上限内の容量超過時の挙動は未実測。
+- net6.0はサポート終了（NETSDK1138警告）。net8.0リターゲットは、
+  上流の対応状況が変わった時点で再検討する。
 - ADPCMエントリが1件のみの曲では上流VGMツールが壊れたVGM
   (Waitなし・totalSamples=0) を出すため、VGM成果物要求はエラーにし、
   トレースはDriver tick列のみで生成する (警告診断付き)。

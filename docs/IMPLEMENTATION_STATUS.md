@@ -24,12 +24,13 @@
 | Backend Adapter型定義 | 完了 | packages/backend-contract (スケルトン) |
 | compile job lifecycle / worker隔離 / データモデル | 完了 | docs/TECHNICAL_DESIGN.md |
 | TraceEvent形式 | 完了 | packages/trace (スケルトン) |
-| 最小テストコーパス | 実装中 | 自作11件 (テンポ変更・ループ+テンポ・#voice・ADPCM追加、添付フィクスチャは gen-attachments.mjs で合成) + datumフィクスチャ。巨大入力は未追加 |
+| 最小テストコーパス | 実装中 | 自作11件 (テンポ変更・ループ+テンポ・#voice・ADPCM追加、添付フィクスチャは gen-attachments.mjs で合成) + datumフィクスチャ。巨大入力等の異常入力は tests/phase5-abnormal.test.mjs で実測済み |
 
-Phase 0の技術検証は完了。ライセンス方針・公開配布の判断は**未完了**。
-依存ライセンスの確認（mucomDotNET GPL-3.0、musicDriverInterface MITとの作者回答、
-MDSound GPL-3.0）はできているが、MDSound等の配布時に必要な対応ソース提供方法、
-プロジェクト自身のライセンス、投稿規約・申立て対応が未確定。公開配布・公開インスタンス
+Phase 0の技術検証は完了。本プロジェクト自身のライセンスは2026-12-25に
+MITと決定し `LICENSE` を追加した（ADR 0018）。依存ライセンスの確認
+（mucomDotNET GPL-3.0、musicDriverInterface MITとの作者回答、MDSound GPL-3.0）
+もできている。一方、MDSound等のバイナリ配布時に必要な対応ソース提供方法と、
+投稿規約・申立て対応は未確定。コンテナイメージ公開配布と公開インスタンス
 開始前に解消する（`docs/RIGHTS_STATUS_REVIEW.md`参照）。
 
 ## Phase 1以降
@@ -57,4 +58,4 @@ Phase 4で実装済み。ブラウザ実機では2026-12-22に実機で登録・
   編集時の構文再描画は線形化済みだが依然全再構築。
 - #voice/#pcm・ADPCM実測は完了 (PHASE0_VERIFICATION.md §9、
   tests/attachments.test.mjs)。capability eventKinds に adpcm を追加。
-  残る未実測は2台目チップ/OPNB ADPCM-A・B、#artwork、巨大入力等。
+  残る未実測は2台目チップ/OPNB ADPCM-A・B、#artwork表示、巨大PCM、ADPCMオプション等（検出警告とトレース精度の申告は2026-12-25に実装）。
