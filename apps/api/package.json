@@ -1,1 +1,10 @@
-{"name":"@mml-community/api","private":true,"scripts":{"start":"node src/server.ts"},"type":"module","version":"0.1.0"}
+{
+  "name": "@mml-community/api",
+  "private": true,
+  "scripts": {
+    "start": "node src/server.ts"
+  },
+  "type": "module",
+  "version": "0.1.0",
+  "license": "MIT"
+}

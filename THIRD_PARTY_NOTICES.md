@@ -20,10 +20,28 @@
 - musicDriverInterface.dll は mucomDotNET の Compiler/Driver/Common が参照する
   中核インターフェース (MmlDatum, LinePos, CompilerInfo 等)。2026-12-22に作者から
   MITライセンスである旨の回答を得た (Issue #21)。同梱時はMITの著作権表示・
-  ライセンス文を本台帳等に含めること。**不足**: 作者回答の原文保存と、
-  著作権者表記の正確な文面は未保存。配布判断時にIssue #21コメント原文を
-  保存し、表示文面を確定すること (2026-12-25確認)。
+  ライセンス文を本台帳等に含めること。作者回答の原文は2026-12-25に
+  コメント本文を直接取得して確認済み: 「musicDriverInterface.dllはMITです。
+  MDSound.dllはGPL-3.0です。」(kuma4649、2026-12-22、
+  https://github.com/kuma4649/mucomDotNET/issues/21#issuecomment-7944543475 )。
+  著作権者表記の正確な文面は作者回答に含まれていないため推測で作らず、
+  配布形態を広げる際に作者へ確認すること。
 - MDSound.dll はGPL-3.0との回答 (同上)。サーバー実行のみなら問題は小さいが、
   コンテナ等のバイナリ配布物へ同梱する場合は対応ソースの入手方法を確認すること。
 - 検証作業で取得した mucomDotNET は `.tools/` (gitignore対象) に隔離し、
   本リポジトリへ同梱していない。
+
+## 本体ライセンスとGPL依存の境界
+
+- 本プロジェクトの自前コードと文書はMITライセンス
+  (ルート `LICENSE`、Copyright (c) 2026 M.Shimamura。2026-12-25決定、
+  `docs/ADR/0018-software-license-and-distribution.md`)。
+- mucomDotNET本体とMDSound.dllはGPL-3.0、musicDriverInterface.dllはMIT。
+  本体・DLLはリポジトリへ同梱せず、取得スクリプト
+  (`scripts/setup-mucomdotnet.sh`) とDockerイメージビルド時に利用者が取得する。
+- sidecar (`backends/mucomdotnet/sidecar/`) はmucomDotNETの
+  Compiler/Driver/CommonへProjectReferenceで結合する。利用者がビルドした
+  結合成果物を第三者へ配布する場合は、その配布者にGPL-3.0の条件
+  (対応ソースの提供等) がかかる。自前コード単体のMIT許諾はこの境界を変えない。
+- コンテナイメージの公開配布は当面しない。各運用者がローカルでビルドする。
+  イメージ配布を始める場合は、対応ソース提供方法の確定と専門家確認が前提。

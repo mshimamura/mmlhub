@@ -96,6 +96,7 @@ COPY --chown=mml:mml packages/ packages/
 COPY --chown=mml:mml backends/ backends/
 COPY --chown=mml:mml scripts/ scripts/
 COPY --chown=mml:mml THIRD_PARTY_NOTICES.md THIRD_PARTY_NOTICES.md
+COPY --chown=mml:mml LICENSE LICENSE
 
 ENV NODE_ENV=production \
     MML_ROLE=app \
@@ -136,6 +137,7 @@ COPY --chown=mml:mml packages/ packages/
 COPY --chown=mml:mml backends/ backends/
 COPY --chown=mml:mml scripts/ scripts/
 COPY --chown=mml:mml THIRD_PARTY_NOTICES.md THIRD_PARTY_NOTICES.md
+COPY --chown=mml:mml LICENSE LICENSE
 # Built mucomDotNET tools + .NET runtime. Read-only for the worker user:
 # compile jobs must never modify the toolchain.
 COPY --from=tools-build /build/.tools/ .tools/

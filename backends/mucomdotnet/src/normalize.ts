@@ -159,3 +159,46 @@ export function validateProjectPath(path: string): string | null {
   if (parts.some((p) => p === "")) return "empty path segment";
   return null;
 }
+
+/**
+ * Scan for features this backend has not measured and does not declare
+ * in capabilities (docs/PHASE0_VERIFICATION.md §9.3): second chip /
+ * OPNB ADPCM-A/B (`#pcm_2nd` and later, V/k/v parts) and `#artwork`
+ * display. These must not compile silently as if supported (spec 01:
+ * never ignore an unsupported feature and report success), so each hit
+ * is a warning diagnostic; the caller also downgrades trace precision
+ * to "approximate" because part->chip mapping is unverified there.
+ * Comments (`;` to end of line) are skipped approximately, as in
+ * scanLoopRepeats. `#artwork` attachments are still resolved (missing
+ * files remain missing-dependency errors); only display is unsupported.
+ */
+export function scanUnsupportedFeatures(source: string, file = "main.muc"): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  const lines = source.split(/\r\n|\r|\n/);
+  lines.forEach((rawLine, idx) => {
+    const line = rawLine.split(";")[0];
+    const tag = line.match(/^#\s*(@?pcm_2nd\w*|artwork)\b/i);
+    if (tag) {
+      const isArtwork = /^artwork$/i.test(tag[1]);
+      diagnostics.push({
+        severity: "warning",
+        code: "unsupported-feature",
+        message: isArtwork
+          ? "#artwork is not supported for display; the attached file is resolved but not shown or reflected in artifacts"
+          : `#${tag[1]} (second chip / OPNB ADPCM) is not measured or declared by this backend; playback and trace may be incorrect`,
+        sourceLocation: { file, line: idx + 1, column: 1 },
+      });
+      return;
+    }
+    const part = line.match(/^([Vkv])\s/);
+    if (part) {
+      diagnostics.push({
+        severity: "warning",
+        code: "unsupported-feature",
+        message: `Part ${part[1]} (second chip / OPNB) is not measured or declared by this backend; playback and trace may be incorrect`,
+        sourceLocation: { file, line: idx + 1, column: 1 },
+      });
+    }
+  });
+  return diagnostics;
+}

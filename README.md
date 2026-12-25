@@ -9,7 +9,7 @@
 Phase 5でDocker Compose app/worker分離、レート制限・キュー上限、
 構造化ログ・ヘルスチェック・メトリクス、バックアップ自動化構成、
 E2E・異常入力テストを実施。2026-12-24に耳コピ方針・案D初期段階（アレンジ／耳コピは限定公開／非公開のみ）と、ブラウザ内プレビューコンパイルのジョブ化（app/worker分離でもエディタのコンパイルが通る。migration 0005）を実装 (全テスト16件通過)。
-Docker実機での起動は2026-12-22に実機で確認済み（Compose build→migrate→up→/readyz ready）。worker外部接続不可は2026-12-24に実機確認済み。Caddy公開ドメインTLS・復元訓練・ブラウザ実機確認の一部は未確認。ライセンス等の未確定事項は未確定のまま
+Docker実機での起動は2026-12-22に実機で確認済み（Compose build→migrate→up→/readyz ready）。worker外部接続不可は2026-12-24に実機確認済み。Caddy公開ドメインTLS・復元訓練・ブラウザ実機確認の一部は未確認。本体ライセンスは2026-12-25にMITと決定。その他の未確定事項は未確定のまま
 (`docs/PHASE4_DECISIONS.md`、`docs/PHASE5_DECISIONS.md` 参照)。
 詳細は `docs/IMPLEMENTATION_STATUS.md`、`docs/PHASE0_VERIFICATION.md`、
 `docs/PHASE4_T1_T3_NOTES.md`、`docs/PHASE4_T4_T6_NOTES.md`、
@@ -76,10 +76,40 @@ musicDriverInterface.dllはMIT、MDSound.dllはGPL-3.0
 (2026-12-22、kuma4649/mucomDotNET Issue #21で作者確認)。
 本体・DLLはリポジトリへ同梱せず、setupスクリプトで取得する。
 
+## 対応範囲（MUCOM88 `.muc` バックエンド）
+
+実測済み: YM2608 1台分のFM／SSG／リズム、KパートのADPCM
+（`#voice`／`#pcm`／`#@pcm` 添付、有限ループ・曲ループ含む）、
+ソース位置トレース（条件を欠く曲は `approximate` と申告し理由を
+診断で返す）。
+
+未実測・非対応: 2台目チップ／OPNB ADPCM-A・B（`#pcm_2nd` 以降、
+V/k/vパート）、`#artwork` の表示（添付ファイルの解決のみ行い、
+表示・成果物へは反映されない）、ADPCMのピッチ変更・リバース等の
+オプション、OPMパート、日本語を含む行でのトレース列位置。
+これらを使う曲は警告診断付きでコンパイルされるが、再生・トレースが
+正しくない場合がある。詳細は `backends/mucomdotnet/README.md` の
+既知の制限。
+
+入力上限（既定、設定で変更可）: ソース1MiB、添付合計16MiB／32ファイル。
+上限超過・ループ爆発等の異常入力はエラー診断で終了することを
+テスト済み。実行環境: mucomDotNETはnet6.0ターゲットのまま、
+.NET 8ランタイムで roll-forward 実行する（net8.0リターゲットは未検証）。
+
 ## ライセンス
 
-ソフトウェア本体のライセンスは**未決定**で、ルートの `LICENSE` ファイルは
-まだない。候補比較と草案は `docs/LICENSE_DRAFT.md`、公開までのタスク一覧は
+ソフトウェア本体（自前コードと文書）はMITライセンス
+（ルートの `LICENSE`、Copyright (c) 2026 M.Shimamura。2026-12-25決定、
+`docs/ADR/0018-software-license-and-distribution.md`）。
+候補比較の経緯は `docs/LICENSE_DRAFT.md`、公開までのタスク一覧は
 `docs/PUBLIC_RELEASE_TASKS.md`。依存関係のライセンスは
 `THIRD_PARTY_NOTICES.md` を参照。投稿作品の権利は投稿者に残り、
 ソフトウェアのライセンスとは分けて扱う。
+
+GPL依存との境界: mucomDotNET本体（GPL-3.0）とMDSound.dll（GPL-3.0）は
+リポジトリへ同梱せず、取得スクリプトとDockerイメージビルド時に
+利用者が取得する。sidecarはmucomDotNETのCompiler/Driver/Commonへ
+ProjectReferenceで結合するため、利用者がビルドした結合成果物を
+第三者へ配布する場合は、その配布者にGPL-3.0の条件がかかる。
+コンテナイメージの公開配布は当面しない（各運用者がローカルで
+ビルドする。対応ソース提供方法が未確定のため）。
