@@ -11,8 +11,10 @@
 
 > **検証状態**: Docker実機での起動は2026-12-22にローカル環境（WSL＋Docker Desktop、
 > WSL integration有効化後）で確認済み（Compose build→migrate→up→`/readyz`
-> ready、worker heartbeat正常）。worker外部接続不可・Caddy自動TLS・
-> バックアップ復元訓練は未確認。残項目は `docs/NEXT_STEPS_PLAN.md` と
+> ready、worker heartbeat正常）。worker外部接続不可は2026-12-24に実機確認済み
+> （`scripts/verify-real-machine.sh` 全項目OK）。バックアップ復元訓練は
+> 2026-12-25に非Docker構成で実施済み（作成→検証→別環境へ復元→投稿・再生確認）。
+> Caddy自動TLSとDocker構成での復元訓練は未確認。残項目は `docs/NEXT_STEPS_PLAN.md` と
 > `docs/IMPLEMENTATION_STATUS.md` の Phase 5 行を参照。
 
 ## 構成概要
