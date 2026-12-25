@@ -43,6 +43,7 @@ import {
   explicitAppendFiles,
   normalizeAppendPath,
   scanLoopRepeats,
+  scanUnsupportedFeatures,
   toCrlf,
   validateProjectPath,
 } from "./normalize.ts";
@@ -260,6 +261,7 @@ export class MucomDotNetAdapter implements MmlBackendAdapter {
       }
     }
     diagnostics.push(...scanLoopRepeats(input.source));
+    diagnostics.push(...scanUnsupportedFeatures(input.source));
     // Explicitly named append files must be attached (defaults are optional).
     const attached = new Set((input.files ?? []).map((f) => f.path));
     for (const name of explicitAppendFiles(input.source)) {
@@ -543,7 +545,10 @@ export class MucomDotNetAdapter implements MmlBackendAdapter {
       // 3) Trace generation from datums.
       let trace: TraceDocument | undefined;
       if (wantTrace) {
-        const built = this.buildTrace(sidecar, sourceHash, traceRefInfo);
+        const unsupported = diagnostics
+          .filter((d) => d.code === "unsupported-feature")
+          .map((d) => d.message);
+        const built = this.buildTrace(sidecar, sourceHash, traceRefInfo, unsupported);
         trace = built.trace;
         diagnostics.push(...built.diagnostics);
       }
@@ -640,6 +645,7 @@ export class MucomDotNetAdapter implements MmlBackendAdapter {
     sidecar: SidecarResult,
     sourceHash: string,
     vgmInfo: { totalSamples: number; loopSamples: number } | null,
+    unsupportedFeatures: string[] = [],
   ): { trace: TraceDocument; diagnostics: Diagnostic[] } {
     const diagnostics: Diagnostic[] = [];
     const precisionNotes: string[] = [];
@@ -678,6 +684,11 @@ export class MucomDotNetAdapter implements MmlBackendAdapter {
     }
     for (const err of expanded.errors) {
       note(`Trace expansion: ${err}`);
+    }
+    // Unmeasured second-chip/artwork features: part->chip mapping is
+    // unverified, so never claim source-accurate precision for them.
+    for (const message of unsupportedFeatures) {
+      note(`Unsupported feature present: ${message}`);
     }
 
     const maxClock = Math.max(0, ...expanded.parts.map((p) => p.totalClock));
