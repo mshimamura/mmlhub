@@ -9,7 +9,7 @@
 Phase 5でDocker Compose app/worker分離、レート制限・キュー上限、
 構造化ログ・ヘルスチェック・メトリクス、バックアップ自動化構成、
 E2E・異常入力テストを実施。2026-12-24に耳コピ方針・案D初期段階（アレンジ／耳コピは限定公開／非公開のみ）と、ブラウザ内プレビューコンパイルのジョブ化（app/worker分離でもエディタのコンパイルが通る。migration 0005）を実装 (全テスト16件通過)。
-Docker実機での起動は2026-12-22に実機で確認済み（Compose build→migrate→up→/readyz ready）。worker外部接続不可・Caddy自動TLS・復元訓練は未確認。ライセンス等の未確定事項は未確定のまま
+Docker実機での起動は2026-12-22に実機で確認済み（Compose build→migrate→up→/readyz ready）。worker外部接続不可は2026-12-24に実機確認済み。Caddy公開ドメインTLS・復元訓練・ブラウザ実機確認の一部は未確認。ライセンス等の未確定事項は未確定のまま
 (`docs/PHASE4_DECISIONS.md`、`docs/PHASE5_DECISIONS.md` 参照)。
 詳細は `docs/IMPLEMENTATION_STATUS.md`、`docs/PHASE0_VERIFICATION.md`、
 `docs/PHASE4_T1_T3_NOTES.md`、`docs/PHASE4_T4_T6_NOTES.md`、
@@ -75,3 +75,11 @@ Caddyfile.example            任意のTLSリバースプロキシ例
 musicDriverInterface.dllはMIT、MDSound.dllはGPL-3.0
 (2026-12-22、kuma4649/mucomDotNET Issue #21で作者確認)。
 本体・DLLはリポジトリへ同梱せず、setupスクリプトで取得する。
+
+## ライセンス
+
+ソフトウェア本体のライセンスは**未決定**で、ルートの `LICENSE` ファイルは
+まだない。候補比較と草案は `docs/LICENSE_DRAFT.md`、公開までのタスク一覧は
+`docs/PUBLIC_RELEASE_TASKS.md`。依存関係のライセンスは
+`THIRD_PARTY_NOTICES.md` を参照。投稿作品の権利は投稿者に残り、
+ソフトウェアのライセンスとは分けて扱う。

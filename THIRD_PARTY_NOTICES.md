@@ -11,6 +11,8 @@
 | .NET SDK/Runtime | 8.0.428 (ビルド), 対象net6.0 | Microsoft (dotnet-install) | MIT | ツール | なし | 可 | 開発ツール。net6.0はサポート終了 (NETSDK1138) |
 | mucom88-js / OPEN MUCOM88 | 未採用 | — | CC BY-NC-SA 4.0 (先行調査) | — | — | 非商用・継承 | 未採用。採用時は全体影響を事前確認 (仕様§3) |
 | rjungemann/mml2vgm | 未採用 | — | GPL-3.0 (先行調査) | — | — | — | .muc経路は本物でないため不採用 (仕様§3) |
+| Node.js 22 | 22系 (Dockerfile: node:22-bookworm-slim) | Docker Hub公式イメージ | MIT (Node.js本体) / Debianパッケージ各ライセンス | ベースイメージ | なし | イメージ公開配布はしない (P5-2) | ローカルビルド前提。イメージ配布を始める場合は同梱物の表示を再確認 |
+| libicu72 / util-linux | Debian bookworm | apt | 各パッケージのライセンス (ICU License等) | workerイメージ内 | なし | 同上 | 同上 |
 | ymfm | 未採用 (候補) | — | BSD-3-Clause系 (先行調査、原文未確認) | — | — | — | ブラウザVGM再生候補。採用前に原文確認 |
 
 ## 注意
@@ -18,7 +20,9 @@
 - musicDriverInterface.dll は mucomDotNET の Compiler/Driver/Common が参照する
   中核インターフェース (MmlDatum, LinePos, CompilerInfo 等)。2026-12-22に作者から
   MITライセンスである旨の回答を得た (Issue #21)。同梱時はMITの著作権表示・
-  ライセンス文を本台帳等に含めること。
+  ライセンス文を本台帳等に含めること。**不足**: 作者回答の原文保存と、
+  著作権者表記の正確な文面は未保存。配布判断時にIssue #21コメント原文を
+  保存し、表示文面を確定すること (2026-12-25確認)。
 - MDSound.dll はGPL-3.0との回答 (同上)。サーバー実行のみなら問題は小さいが、
   コンテナ等のバイナリ配布物へ同梱する場合は対応ソースの入手方法を確認すること。
 - 検証作業で取得した mucomDotNET は `.tools/` (gitignore対象) に隔離し、

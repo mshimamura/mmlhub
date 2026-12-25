@@ -13,3 +13,8 @@ tests/corpus/10-voice.dat
 tests/corpus/11-kick.wav
 tests/corpus/11-snare.wav
 tests/corpus/11-packed.bin
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*
